@@ -4,40 +4,229 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>经营看板 · 丰贸电商平台</title>
-<link rel="stylesheet" href="/assets/style.css?v=20261031">
+<link rel="stylesheet" href="/assets/style.css?v=20261222">
 <style>
-  .dash { padding: 22px; display: flex; flex-direction: column; gap: 18px; }
-  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-  .kpi-card { position: relative; overflow: hidden; background: var(--surface);
-    border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px 15px;
-    box-shadow: 0 1px 2px rgba(15,23,42,.04); transition: box-shadow .18s, transform .18s; }
-  .kpi-card:hover { box-shadow: 0 8px 24px rgba(15,23,42,.10); transform: translateY(-1px); }
-  .kpi-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
-    background: var(--accent, #2b5c9b); }
-  .kpi-head { display: flex; align-items: center; gap: 8px; }
-  .kpi-ico { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center;
-    background: var(--accent-weak, rgba(43,92,155,.12)); color: var(--accent, #2b5c9b);
-    font-size: 11px; font-weight: 700; }
-  .kpi-card .k { font-size: 12.5px; color: var(--muted); }
-  .kpi-card .v { font-size: 26px; font-weight: 700; margin-top: 8px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
-  .kpi-card .s { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
-    box-shadow: 0 1px 2px rgba(15,23,42,.04); }
-  .panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-  .panel-head h3 { font-size: 14px; }
-  .panel-head .sub { font-size: 12px; color: var(--muted); }
-  .panel-head .spacer { flex: 1; }
-  .chart-wrap { position: relative; }
-  .chart-legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 8px; }
-  .chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
-  .two-col { display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px; align-items: start; }
-  .risk-line { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
-  .risk-line:last-child { border-bottom: none; }
-  .risk-line .n { font-weight: 700; font-variant-numeric: tabular-nums; }
-  .empty-hint { padding: 30px; text-align: center; color: var(--muted); font-size: 13px; }
-  @media (max-width: 900px) {
-    .kpi-row { grid-template-columns: repeat(2, 1fr); }
-    .two-col { grid-template-columns: 1fr; }
+  .dash {
+    --viz-surface: #ffffff;
+    --viz-ink: #191919;
+    --viz-ink-2: #666666;
+    --viz-grid: #e7e7e7;
+    --viz-axis: #c2c2c2;
+    --viz-series-1: #257de0;
+    --viz-series-2: #f47230;
+    --viz-series-3: #00b894;
+    --viz-series-4: #f2a600;
+    --viz-series-5: #ee7fac;
+    --viz-other: #98a2b3;
+    --viz-track: #eaf2fd;
+    --viz-good: #0aac23;
+    --viz-good-text: #006c10;
+    --viz-warning: #fbb315;
+    --viz-critical: #dc3c3d;
+    padding: 22px 26px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    max-width: 1440px;
+    margin: 0 auto;
+    width: 100%;
+  }
+  [data-theme="dark"] .dash {
+    --viz-surface: #161a23;
+    --viz-ink: #efefef;
+    --viz-ink-2: #9c9c9c;
+    --viz-grid: #2a3140;
+    --viz-axis: #3b4456;
+    --viz-series-1: #338ced;
+    --viz-series-2: #e76624;
+    --viz-series-3: #00a888;
+    --viz-series-4: #d28e05;
+    --viz-series-5: #e24d8b;
+    --viz-other: #6b7686;
+    --viz-track: #1b2a3f;
+    --viz-good-text: #53c556;
+  }
+
+  /* ---------- KPI 卡片 ---------- */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .kpi-card {
+    position: relative; overflow: hidden; min-width: 0;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 18px 20px 16px;
+    box-shadow: var(--shadow-sm, 0 1px 2px rgba(16,24,40,.06));
+    transition: box-shadow .18s ease, transform .18s ease;
+  }
+  .kpi-card:hover { box-shadow: var(--shadow, 0 4px 16px rgba(16,24,40,.08)); transform: translateY(-1px); }
+  .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .kpi-label { font-size: 13px; color: var(--text-2); font-weight: 500; }
+  .kpi-ico {
+    width: 30px; height: 30px; border-radius: 9px; flex: none;
+    display: grid; place-items: center;
+    background: var(--primary-weak, #eff4ff); color: var(--primary, #2563eb);
+  }
+  .kpi-ico svg { width: 16px; height: 16px; }
+  .kpi-value {
+    margin-top: 10px; font-size: 30px; line-height: 1.15; font-weight: 700;
+    letter-spacing: -.02em; color: var(--text); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .kpi-sub {
+    margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: var(--muted); min-height: 22px;
+  }
+  .delta {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 2px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    line-height: 1.35;
+  }
+  .delta.up { color: var(--ok, #047857); background: var(--ok-weak, #ecfdf5); }
+  [data-theme="dark"] .delta.up { color: var(--viz-good-text); background: rgba(83,197,86,.12); }
+  .delta.down { color: var(--danger, #dc2626); background: var(--danger-weak, #fef2f2); }
+  [data-theme="dark"] .delta.down { color: #f87171; background: rgba(248,113,113,.12); }
+  .delta.flat { color: var(--muted); background: var(--surface-2); }
+
+  /* ---------- 面板布局 ---------- */
+  .grid-main, .grid-sub {
+    display: grid; gap: 18px; align-items: stretch; min-width: 0;
+  }
+  .grid-main { grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); }
+  .grid-sub { grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); }
+  .panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 16px; padding: 18px 20px 16px;
+    box-shadow: var(--shadow-sm, 0 1px 2px rgba(16,24,40,.06));
+    min-width: 0; display: flex; flex-direction: column;
+  }
+  .panel-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 14px; margin-bottom: 10px;
+  }
+  .panel-title { font-size: 15px; font-weight: 650; color: var(--text); }
+  .panel-sub { margin-top: 3px; font-size: 12px; color: var(--muted); }
+  .panel-stat { text-align: right; font-size: 12px; color: var(--muted); line-height: 1.55; white-space: nowrap; }
+  .panel-stat b { display: block; font-size: 15px; font-weight: 700; color: var(--text); }
+  .chart-wrap { position: relative; width: 100%; margin-top: 2px; }
+  .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart-wrap svg:focus { outline: none; }
+  .chart-wrap svg:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: 6px; }
+  .empty-viz {
+    padding: 46px 16px; text-align: center; color: var(--muted); font-size: 13px;
+    background: var(--surface-2, #fafbfc); border-radius: 12px;
+  }
+
+  /* ---------- 悬浮提示 ---------- */
+  .viz-tip {
+    position: fixed; z-index: 99; pointer-events: none; opacity: 0;
+    transform: translateY(4px); transition: opacity .12s ease, transform .12s ease;
+    background: #101828; color: #fff; border-radius: 10px; padding: 9px 11px;
+    font-size: 12px; line-height: 1.5; min-width: 132px; max-width: 240px;
+    box-shadow: 0 10px 28px rgba(15,23,42,.28);
+  }
+  .viz-tip.show { opacity: 1; transform: translateY(0); }
+  .tt-title { font-size: 11px; color: #cbd5e1; margin-bottom: 5px; }
+  .tt-row { display: flex; align-items: center; gap: 7px; }
+  .tt-row + .tt-row { margin-top: 3px; }
+  .tt-key { width: 14px; height: 2px; border-radius: 2px; background: var(--viz-series-1); flex: none; }
+  .tt-val { font-weight: 700; font-size: 13px; color: #fff; }
+  .tt-name { color: #cbd5e1; font-size: 11.5px; margin-left: auto; padding-left: 14px; }
+
+  /* ---------- 品类占比 ---------- */
+  .share-bar { display: flex; gap: 2px; height: 10px; margin: 6px 0 16px; }
+  .share-bar .seg {
+    min-width: 3px; height: 100%; border-radius: 999px; outline: none;
+    transition: opacity .15s ease;
+  }
+  .share-bar .seg:hover, .share-bar .seg:focus-visible { opacity: .8; }
+  .cat-list { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+  .cat-row {
+    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 52px;
+    align-items: center; gap: 9px; padding: 7px 6px; border-radius: 8px;
+    font-size: 12.5px; color: var(--text-2); transition: background .15s ease;
+  }
+  .cat-row:hover, .cat-row:focus-visible { background: var(--surface-2, #fafbfc); outline: none; }
+  .cat-row .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .cat-row .cat-name { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cat-row .cat-amt { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cat-row .cat-share { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .panel-foot-note { margin-top: auto; padding-top: 10px; font-size: 11.5px; color: var(--muted); }
+
+  /* ---------- 订单状态 + 风险 ---------- */
+  .status-list { display: flex; flex-direction: column; gap: 9px; }
+  .status-row {
+    display: grid; grid-template-columns: 58px minmax(0, 1fr) 118px;
+    align-items: center; gap: 10px; font-size: 12.5px;
+  }
+  .status-name { color: var(--text-2); white-space: nowrap; }
+  .meter { height: 8px; border-radius: 999px; background: var(--viz-track); overflow: hidden; }
+  .meter > i { display: block; height: 100%; border-radius: 999px; background: var(--viz-series-1); }
+  .status-val {
+    text-align: right; color: var(--text); white-space: nowrap;
+    font-variant-numeric: tabular-nums; font-size: 12px;
+  }
+  .status-val span { color: var(--muted); }
+  .divider { height: 1px; background: var(--border); margin: 14px 0 12px; }
+  .risk-title { font-size: 12.5px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+  .risk-list { display: flex; flex-direction: column; gap: 8px; }
+  .risk-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 10px; border-radius: 10px; background: var(--surface-2, #fafbfc);
+    border: 1px solid var(--border);
+  }
+  .risk-dot {
+    width: 22px; height: 22px; border-radius: 999px; flex: none;
+    display: grid; place-items: center; font-size: 12px; font-weight: 700;
+  }
+  .risk-dot.good { background: rgba(10,172,35,.12); color: var(--viz-good-text); }
+  .risk-dot.warn { background: rgba(251,179,21,.16); color: #92400e; }
+  [data-theme="dark"] .risk-dot.warn { color: #fbbf24; }
+  .risk-dot.crit { background: rgba(220,60,61,.12); color: #b91c1c; }
+  [data-theme="dark"] .risk-dot.crit { color: #f87171; }
+  .risk-main { min-width: 0; flex: 1; }
+  .risk-name { font-size: 12.5px; color: var(--text); font-weight: 500; }
+  .risk-desc { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+  .risk-val { font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  /* ---------- 数据表（可访问性） ---------- */
+  details.data-table { margin-top: 12px; font-size: 12px; }
+  details.data-table summary {
+    cursor: pointer; color: var(--muted); user-select: none; width: fit-content;
+    padding: 2px 0;
+  }
+  details.data-table summary:hover { color: var(--text-2); }
+  .table-scroll { max-height: 220px; overflow: auto; margin-top: 8px; border-radius: 8px; border: 1px solid var(--border); }
+  table.data { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.data th, table.data td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  table.data th:first-child, table.data td:first-child { text-align: left; }
+  table.data th { color: var(--muted); font-weight: 500; background: var(--surface-2, #fafbfc); position: sticky; top: 0; }
+  table.data td { color: var(--text-2); font-variant-numeric: tabular-nums; }
+  table.data tr:last-child td { border-bottom: none; }
+
+  .loading-box { padding: 48px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+  .fact-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .fact {
+    background: var(--surface-2, #fafbfc); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 12px; min-width: 0;
+  }
+  .fact .fk { font-size: 11.5px; color: var(--muted); }
+  .fact .fv { margin-top: 3px; font-size: 15px; font-weight: 650; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fact .fs { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+  @media (max-width: 520px) { .fact-row { grid-template-columns: 1fr; } }
+
+  @media (max-width: 1180px) {
+    .grid-main, .grid-sub { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 860px) {
+    .dash { padding: 14px 14px 28px; gap: 14px; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .kpi-value { font-size: 24px; }
+    .panel { padding: 15px 15px 13px; }
+    .panel-head { flex-direction: column; gap: 4px; }
+    .panel-stat { text-align: left; }
+    .panel-stat b { display: inline; }
+  }
+  @media (max-width: 520px) {
+    .kpi-grid { grid-template-columns: 1fr; }
+    .status-row { grid-template-columns: 52px minmax(0, 1fr) 104px; }
   }
 </style>
 </head>
@@ -69,136 +258,551 @@
     </div>
     <div class="content" style="padding:0">
       <div class="dash" id="dash">
-        <div class="empty-hint">加载中…</div>
+        <div class="loading-box">正在加载经营数据…</div>
       </div>
     </div>
   </main>
 </div>
+<div class="viz-tip" id="vizTip" role="status" aria-live="polite"></div>
 
-<script src="/assets/api.js?v=20261031"></script>
+<script src="/assets/api.js?v=20261222"></script>
 <script>
 let D = null;
 
-(async function () {
-  await initShell();
-  try {
-    D = await api("/api/stats/merchant");
-  } catch (e) {
-    $("#dash").innerHTML = `<div class="empty-hint">仅商家账号可查看经营看板</div>`;
-    return;
-  }
-  render();
-})();
+const CAT_COLORS = ["var(--viz-series-1)", "var(--viz-series-2)", "var(--viz-series-3)",
+                    "var(--viz-series-4)", "var(--viz-series-5)"];
+const ICONS = {
+  week: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>',
+  month: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  year: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M21 7v5h-5"/></svg>',
+  aov: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M9.5 9.5c0-1.4 1.1-2.5 2.5-2.5s2.5 1.1 2.5 2.5-1.1 2.5-2.5 2.5-2.5 1.1-2.5 2.5 1.1 2.5 2.5 2.5 2.5-1.1 2.5-2.5"/></svg>',
+};
 
 const money = v => {
   v = Number(v || 0);
-  return v >= 10000 ? "¥" + (v / 10000).toFixed(1) + " 万"
-                    : "¥" + v.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  if (Math.abs(v) >= 10000) {
+    const w = v / 10000;
+    return "¥" + w.toFixed(Math.abs(w) >= 100 ? 1 : 2).replace(/\.?0+$/, "") + "万";
+  }
+  return "¥" + Math.round(v).toLocaleString("zh-CN");
 };
+const moneyExact = v => "¥" + Number(v || 0).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+const intFmt = v => Number(v || 0).toLocaleString("zh-CN");
+const fmtAxis = v => {
+  if (!v) return "0";
+  if (v >= 10000) {
+    const w = v / 10000;
+    return "¥" + (Number.isInteger(w) ? w : w.toFixed(1)) + "万";
+  }
+  return "¥" + Math.round(v).toLocaleString("zh-CN");
+};
+const catColor = (name, idx) => name === "其他" ? "var(--viz-other)" : CAT_COLORS[idx % CAT_COLORS.length];
+
+function niceMax(raw) {
+  if (!(raw > 0)) return 100;
+  const stepRaw = raw / 4;
+  const exp = Math.pow(10, Math.floor(Math.log10(stepRaw)));
+  const f = stepRaw / exp;
+  const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 3 ? 3 : f <= 4 ? 4 : f <= 5 ? 5 : f <= 6 ? 6 : f <= 8 ? 8 : 10;
+  return nice * exp * 4;
+}
+
+function deltaHtml(pct, prevText) {
+  if (pct == null) return `<span class="delta flat">— ${esc(prevText || "无对比数据")}</span>`;
+  const up = pct > 0, same = Math.abs(pct) < 0.05;
+  const cls = same ? "flat" : up ? "up" : "down";
+  const arrow = same ? "→" : up ? "▲" : "▼";
+  return `<span class="delta ${cls}">${arrow} ${Math.abs(pct).toFixed(1)}%</span><span>${esc(prevText || "较上期")}</span>`;
+}
+
+/* ---------------- Tooltip ---------------- */
+function showTip(title, rows, x, y) {
+  const tip = $("#vizTip");
+  tip.textContent = "";
+  const t = document.createElement("div");
+  t.className = "tt-title";
+  t.textContent = title;
+  tip.appendChild(t);
+  rows.forEach(r => {
+    const row = document.createElement("div");
+    row.className = "tt-row";
+    if (r.color) {
+      const key = document.createElement("span");
+      key.className = "tt-key";
+      key.style.background = r.color;
+      row.appendChild(key);
+    }
+    const val = document.createElement("span");
+    val.className = "tt-val";
+    val.textContent = r.value;
+    row.appendChild(val);
+    const name = document.createElement("span");
+    name.className = "tt-name";
+    name.textContent = r.name || "";
+    row.appendChild(name);
+    tip.appendChild(row);
+  });
+  tip.classList.add("show");
+  const w = tip.offsetWidth || 160, h = tip.offsetHeight || 60;
+  let left = x + 14, top = y + 14;
+  if (left + w > window.innerWidth - 8) left = x - w - 14;
+  if (top + h > window.innerHeight - 8) top = y - h - 14;
+  tip.style.left = Math.max(8, left) + "px";
+  tip.style.top = Math.max(8, top) + "px";
+}
+function hideTip() { $("#vizTip").classList.remove("show"); }
+
+/* ---------------- KPI ---------------- */
+function renderKpis(b) {
+  const aov = b.month.orders ? b.month.amount / b.month.orders : 0;
+  const prevAov = (b.deltas && b.deltas.month && b.deltas.month.prev_orders)
+    ? b.deltas.month.prev_amount / b.deltas.month.prev_orders : 0;
+  const aovPct = prevAov ? ((aov - prevAov) / prevAov * 100) : null;
+  const cards = [
+    { label: "本周销售额", value: money(b.week.amount), icon: ICONS.week,
+      sub: `<b style="color:var(--text);font-weight:600">${intFmt(b.week.orders)} 单</b>` +
+           deltaHtml(b.deltas ? b.deltas.week.pct : null, "较上周同期") },
+    { label: "本月销售额", value: money(b.month.amount), icon: ICONS.month,
+      sub: `<b style="color:var(--text);font-weight:600">${intFmt(b.month.orders)} 单</b>` +
+           deltaHtml(b.deltas ? b.deltas.month.pct : null, "较上月同期") },
+    { label: "本年销售额", value: money(b.year.amount), icon: ICONS.year,
+      sub: `<b style="color:var(--text);font-weight:600">${intFmt(b.year.orders)} 单</b><span>累计成交</span>` },
+    { label: "本月客单价", value: money(aov), icon: ICONS.aov,
+      sub: `<b style="color:var(--text);font-weight:600">${intFmt(b.month.orders)} 单</b>` +
+           deltaHtml(aovPct, "较上月同期") },
+  ];
+  return `<div class="kpi-grid">${cards.map(c => `
+    <div class="kpi-card">
+      <div class="kpi-top">
+        <span class="kpi-label">${esc(c.label)}</span>
+        <span class="kpi-ico">${c.icon}</span>
+      </div>
+      <div class="kpi-value">${esc(c.value)}</div>
+      <div class="kpi-sub">${c.sub}</div>
+    </div>`).join("")}</div>`;
+}
+
+/* ---------------- 近 14 日趋势（线/面积） ---------------- */
+function trendPanel(trend) {
+  const total = trend.reduce((a, t) => a + Number(t.amount || 0), 0);
+  const days = trend.filter(t => Number(t.orders || 0) > 0).length;
+  const avg = days ? total / days : 0;
+  const allZero = total === 0;
+  return `<section class="panel" aria-labelledby="trendTitle">
+    <div class="panel-head">
+      <div>
+        <div class="panel-title" id="trendTitle">近 14 日销售趋势</div>
+        <div class="panel-sub">按支付时间统计每日成交金额，悬停或使用方向键查看当日订单数</div>
+      </div>
+      <div class="panel-stat">14 日合计<b>${esc(money(total))}</b>日均 ${esc(money(avg))}</div>
+    </div>
+    <div class="chart-wrap">${allZero
+      ? `<div class="empty-viz">近 14 日暂无成交数据</div>`
+      : trendSvg(trend)}</div>
+    <details class="data-table">
+      <summary>查看数据表</summary>
+      <div class="table-scroll"><table class="data">
+        <thead><tr><th>日期</th><th>销售额</th><th>订单数</th></tr></thead>
+        <tbody>${trend.map(t => `<tr><td>${esc(t.date)}</td><td>${esc(moneyExact(t.amount))}</td><td>${intFmt(t.orders)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+function trendSvg(trend) {
+  const W = 760, H = 272, L = 58, R = 20, T = 28, B = 38;
+  const n = trend.length, plotW = W - L - R, plotH = H - T - B;
+  const maxAmt = Math.max(...trend.map(t => Number(t.amount || 0)));
+  const yMax = niceMax(maxAmt);
+  const x = i => L + (n === 1 ? plotW / 2 : plotW * i / (n - 1));
+  const y = v => T + plotH * (1 - Number(v || 0) / yMax);
+  const ticks = [0, 1, 2, 3, 4].map(k => yMax * k / 4);
+  const grid = ticks.map((v, k) => {
+    const yy = y(v);
+    return `<line x1="${L}" y1="${yy.toFixed(1)}" x2="${W - R}" y2="${yy.toFixed(1)}"
+              stroke="${k === 0 ? "var(--viz-axis)" : "var(--viz-grid)"}" stroke-width="1"/>
+            <text x="${L - 10}" y="${(yy + 4).toFixed(1)}" text-anchor="end" font-size="11"
+              fill="var(--viz-ink-2)">${esc(fmtAxis(v))}</text>`;
+  }).join("");
+  const xLabels = trend.map((t, i) =>
+    (i % 2 === 0 || i === n - 1)
+      ? `<text x="${x(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="11"
+           fill="var(--viz-ink-2)">${esc(t.date)}</text>` : "").join("");
+  const pts = trend.map((t, i) => `${x(i).toFixed(1)},${y(t.amount).toFixed(1)}`);
+  const area = `M ${x(0).toFixed(1)},${y(0).toFixed(1)} L ${pts.join(" L ")} L ${x(n - 1).toFixed(1)},${y(0).toFixed(1)} Z`;
+  const peak = trend.reduce((a, b) => (Number(b.amount) > Number(a.amount) ? b : a), trend[0]);
+  const pi = trend.indexOf(peak);
+  const py = y(peak.amount);
+  const peakLabelY = py - 12 < T + 4 ? py + 20 : py - 12;
+  const peakLabel = Number(peak.amount) > 0 ? `<text x="${x(pi).toFixed(1)}" y="${peakLabelY.toFixed(1)}"
+     text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--viz-ink)">峰值 ${esc(money(peak.amount))}</text>` : "";
+  const li = n - 1, last = trend[li];
+  const lastLabel = (li !== pi && Number(last.amount) > 0)
+    ? `<text x="${x(li).toFixed(1)}" y="${Math.max(T + 12, y(last.amount) - 12).toFixed(1)}"
+         text-anchor="end" font-size="11.5" font-weight="600" fill="var(--viz-ink)">${esc(money(last.amount))}</text>` : "";
+  return `<svg id="trendSvg" viewBox="0 0 ${W} ${H}" role="img" tabindex="0"
+      aria-label="近 14 日销售额趋势折线图，峰值 ${esc(money(peak.amount))}">
+    ${grid}${xLabels}
+    <path d="${area}" fill="var(--viz-series-1)" fill-opacity=".10"/>
+    <polyline points="${pts.join(" ")}" fill="none" stroke="var(--viz-series-1)"
+      stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <line id="trendCross" x1="0" y1="${T}" x2="0" y2="${T + plotH}"
+      stroke="var(--viz-axis)" stroke-width="1" opacity="0"/>
+    <circle id="trendDot" r="4.5" cx="0" cy="0" fill="var(--viz-series-1)"
+      stroke="var(--viz-surface)" stroke-width="2" opacity="0"/>
+    <circle cx="${x(li).toFixed(1)}" cy="${y(last.amount).toFixed(1)}" r="4.5"
+      fill="var(--viz-series-1)" stroke="var(--viz-surface)" stroke-width="2"/>
+    ${peakLabel}${lastLabel}
+    <rect id="trendHit" x="${L}" y="${T}" width="${plotW}" height="${plotH}"
+      fill="transparent" style="cursor:crosshair"/>
+  </svg>`;
+}
+
+function bindTrend(trend) {
+  const svg = $("#trendSvg");
+  if (!svg) return;
+  const W = 760, H = 272, L = 58, R = 20, T = 28, B = 38;
+  const n = trend.length, plotW = W - L - R, plotH = H - T - B;
+  const maxAmt = Math.max(...trend.map(t => Number(t.amount || 0)));
+  const yMax = niceMax(maxAmt);
+  const x = i => L + (n === 1 ? plotW / 2 : plotW * i / (n - 1));
+  const y = v => T + plotH * (1 - Number(v || 0) / yMax);
+  const cross = svg.querySelector("#trendCross");
+  const dot = svg.querySelector("#trendDot");
+  let active = -1;
+  const showAt = (i, cx, cy) => {
+    i = Math.max(0, Math.min(n - 1, i));
+    active = i;
+    const t = trend[i];
+    const xx = x(i), yy = y(t.amount);
+    cross.setAttribute("x1", xx); cross.setAttribute("x2", xx); cross.setAttribute("opacity", "1");
+    dot.setAttribute("cx", xx); dot.setAttribute("cy", yy); dot.setAttribute("opacity", "1");
+    showTip(t.date, [
+      { color: "var(--viz-series-1)", value: moneyExact(t.amount), name: "销售额" },
+      { value: intFmt(t.orders) + " 单", name: "订单数" },
+    ], cx, cy);
+  };
+  const clear = () => {
+    active = -1;
+    cross.setAttribute("opacity", "0");
+    dot.setAttribute("opacity", "0");
+    hideTip();
+  };
+  svg.addEventListener("pointermove", e => {
+    const rect = svg.getBoundingClientRect();
+    const sx = (e.clientX - rect.left) / rect.width * W;
+    const i = n === 1 ? 0 : Math.round((sx - L) / plotW * (n - 1));
+    if (i < 0 || i > n - 1) { clear(); return; }
+    showAt(i, e.clientX, e.clientY);
+  });
+  svg.addEventListener("pointerleave", clear);
+  svg.addEventListener("blur", clear);
+  svg.addEventListener("keydown", e => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    let i = active < 0 ? n - 1 : active + (e.key === "ArrowRight" ? 1 : -1);
+    i = Math.max(0, Math.min(n - 1, i));
+    const rect = svg.getBoundingClientRect();
+    const px = rect.left + (x(i) / W) * rect.width;
+    const py = rect.top + (y(trend[i].amount) / H) * rect.height;
+    showAt(i, px, py);
+  });
+}
+
+/* ---------------- 品类占比 ---------------- */
+function categoryPanel(b) {
+  const cats = b.categories || [];
+  const total = Number(b.categories_total || cats.reduce((a, c) => a + Number(c.amount || 0), 0));
+  if (!cats.length || total <= 0) {
+    return `<section class="panel" aria-labelledby="catTitle">
+      <div class="panel-head"><div><div class="panel-title" id="catTitle">品类销售占比</div>
+      <div class="panel-sub">本年的成交金额按商品品类拆分</div></div></div>
+      <div class="empty-viz">本年暂无品类成交数据</div></section>`;
+  }
+  const segs = cats.map((c, i) => `<div class="seg" data-i="${i}" tabindex="0" role="img"
+      aria-label="${esc(c.category)} 占比 ${Number(c.share).toFixed(1)}%"
+      style="flex:${Math.max(Number(c.amount || 0), 0.0001)} 1 0;background:${catColor(c.category, i)}"></div>`).join("");
+  const rows = cats.map((c, i) => `<div class="cat-row" data-i="${i}" tabindex="0">
+      <span class="sw" style="background:${catColor(c.category, i)}"></span>
+      <span class="cat-name">${esc(c.category)}</span>
+      <span class="cat-amt">${esc(money(c.amount))}</span>
+      <span class="cat-share">${Number(c.share || 0).toFixed(1)}%</span>
+    </div>`).join("");
+  return `<section class="panel" aria-labelledby="catTitle">
+    <div class="panel-head">
+      <div>
+        <div class="panel-title" id="catTitle">品类销售占比</div>
+        <div class="panel-sub">本年成交金额 · 商品品类构成</div>
+      </div>
+      <div class="panel-stat">本年合计<b>${esc(money(total))}</b></div>
+    </div>
+    <div class="share-bar" role="img" aria-label="品类销售占比分段条">${segs}</div>
+    <div class="cat-list">${rows}</div>
+    <div class="panel-foot-note">占比按已支付且未关闭订单的成交金额计算</div>
+    <details class="data-table">
+      <summary>查看数据表</summary>
+      <div class="table-scroll"><table class="data">
+        <thead><tr><th>品类</th><th>订单数</th><th>销售额</th><th>占比</th></tr></thead>
+        <tbody>${cats.map(c => `<tr><td>${esc(c.category)}</td><td>${intFmt(c.orders)}</td><td>${esc(moneyExact(c.amount))}</td><td>${Number(c.share || 0).toFixed(1)}%</td></tr>`).join("")}</tbody>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+function bindCategories(b) {
+  const cats = b.categories || [];
+  const show = (i, x, y) => {
+    const c = cats[i];
+    if (!c) return;
+    showTip(c.category, [
+      { color: catColor(c.category, i), value: moneyExact(c.amount), name: "销售额" },
+      { value: Number(c.share || 0).toFixed(1) + "%", name: "占比" },
+      { value: intFmt(c.orders) + " 单", name: "订单数" },
+    ], x, y);
+  };
+  $$(".share-bar .seg").forEach(el => {
+    const i = Number(el.dataset.i);
+    el.addEventListener("pointermove", e => show(i, e.clientX, e.clientY));
+    el.addEventListener("pointerleave", hideTip);
+    el.addEventListener("focus", () => {
+      const r = el.getBoundingClientRect();
+      show(i, r.left + r.width / 2, r.top);
+    });
+    el.addEventListener("blur", hideTip);
+  });
+  $$(".cat-row").forEach(el => {
+    const i = Number(el.dataset.i);
+    el.addEventListener("pointermove", e => show(i, e.clientX, e.clientY));
+    el.addEventListener("pointerleave", hideTip);
+    el.addEventListener("focus", () => {
+      const r = el.getBoundingClientRect();
+      show(i, r.left + r.width / 2, r.top);
+    });
+    el.addEventListener("blur", hideTip);
+  });
+}
+
+/* ---------------- 近 12 个月柱状图 ---------------- */
+function monthlyPanel(monthly) {
+  const total = monthly.reduce((a, m) => a + Number(m.amount || 0), 0);
+  const peak = monthly.reduce((a, b) => (Number(b.amount) > Number(a.amount) ? b : a), monthly[0] || {});
+  const avgMonth = monthly.length ? total / monthly.length : 0;
+  const lastMonth = monthly[monthly.length - 1] || { label: "本月", amount: 0, orders: 0 };
+  return `<section class="panel" aria-labelledby="monthlyTitle">
+    <div class="panel-head">
+      <div>
+        <div class="panel-title" id="monthlyTitle">近 12 个月销售趋势</div>
+        <div class="panel-sub">按支付时间统计每月成交金额，悬停或使用方向键查看当月订单数</div>
+      </div>
+      <div class="panel-stat">12 个月合计<b>${esc(money(total))}</b>峰值 ${esc(peak && peak.label ? peak.label + " · " + money(peak.amount) : "—")}</div>
+    </div>
+    <div class="chart-wrap">${total <= 0
+      ? `<div class="empty-viz">近 12 个月暂无成交数据</div>`
+      : monthlySvg(monthly)}</div>
+    <div class="fact-row">
+      <div class="fact"><div class="fk">月均销售额</div><div class="fv">${esc(money(avgMonth))}</div><div class="fs">近 12 个月平均</div></div>
+      <div class="fact"><div class="fk">最高月份</div><div class="fv">${esc((peak && peak.label ? peak.label + " · " : "") + money(peak && peak.amount))}</div><div class="fs">${esc(peak && peak.orders ? intFmt(peak.orders) + " 单" : "—")}</div></div>
+      <div class="fact"><div class="fk">${esc(lastMonth.label)}销售额</div><div class="fv">${esc(money(lastMonth.amount))}</div><div class="fs">${esc(intFmt(lastMonth.orders) + " 单")}</div></div>
+    </div>
+    <details class="data-table">
+      <summary>查看数据表</summary>
+      <div class="table-scroll"><table class="data">
+        <thead><tr><th>月份</th><th>销售额</th><th>订单数</th></tr></thead>
+        <tbody>${monthly.map(m => `<tr><td>${esc(m.month)}</td><td>${esc(moneyExact(m.amount))}</td><td>${intFmt(m.orders)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+function monthlySvg(monthly) {
+  const W = 760, H = 330, L = 58, R = 18, T = 30, B = 36;
+  const n = monthly.length, plotW = W - L - R, plotH = H - T - B;
+  const maxAmt = Math.max(...monthly.map(m => Number(m.amount || 0)), 1);
+  const yMax = niceMax(maxAmt);
+  const band = plotW / n;
+  const barW = Math.min(24, band * 0.5);
+  const xC = i => L + band * (i + 0.5);
+  const y = v => T + plotH * (1 - Number(v || 0) / yMax);
+  const ticks = [0, 1, 2, 3, 4].map(k => yMax * k / 4);
+  const grid = ticks.map((v, k) => {
+    const yy = y(v);
+    return `<line x1="${L}" y1="${yy.toFixed(1)}" x2="${W - R}" y2="${yy.toFixed(1)}"
+              stroke="${k === 0 ? "var(--viz-axis)" : "var(--viz-grid)"}" stroke-width="1"/>
+            <text x="${L - 10}" y="${(yy + 4).toFixed(1)}" text-anchor="end" font-size="11"
+              fill="var(--viz-ink-2)">${esc(fmtAxis(v))}</text>`;
+  }).join("");
+  const xLabels = monthly.map((m, i) =>
+    `<text x="${xC(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="11"
+       fill="var(--viz-ink-2)">${esc(m.label)}</text>`).join("");
+  const maxIdx = monthly.reduce((ai, m, i) => Number(m.amount) > Number(monthly[ai].amount) ? i : ai, 0);
+  const bars = monthly.map((m, i) => {
+    const amt = Number(m.amount || 0);
+    if (amt <= 0) return "";
+    const bx = xC(i) - barW / 2, by = y(amt), base = T + plotH;
+    const h = base - by, r = Math.min(4, h);
+    const d = `M ${bx.toFixed(1)},${base}
+      L ${bx.toFixed(1)},${(by + r).toFixed(1)}
+      Q ${bx.toFixed(1)},${by.toFixed(1)} ${(bx + r).toFixed(1)},${by.toFixed(1)}
+      L ${(bx + barW - r).toFixed(1)},${by.toFixed(1)}
+      Q ${(bx + barW).toFixed(1)},${by.toFixed(1)} ${(bx + barW).toFixed(1)},${(by + r).toFixed(1)}
+      L ${(bx + barW).toFixed(1)},${base} Z`;
+    return `<path d="${d}" fill="var(--viz-series-1)"/>`;
+  }).join("");
+  const labelFor = i => {
+    const m = monthly[i];
+    if (Number(m.amount) <= 0) return "";
+    const ay = y(m.amount);
+    const ly = ay - 8 < T + 4 ? ay + 15 : ay - 8;
+    const anchor = "middle";
+    return `<text x="${xC(i).toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}"
+      font-size="11" font-weight="600" fill="var(--viz-ink)">${esc(money(m.amount))}</text>`;
+  };
+  const directLabels = labelFor(maxIdx) + (maxIdx !== n - 1 ? labelFor(n - 1) : "");
+  return `<svg id="monthlySvg" viewBox="0 0 ${W} ${H}" role="img" tabindex="0"
+      aria-label="近 12 个月销售额柱状图，峰值 ${esc(monthly[maxIdx].label)} ${esc(money(monthly[maxIdx].amount))}">
+    <rect id="monthlyHover" x="${L}" y="${T}" width="${band.toFixed(1)}" height="${plotH}"
+      fill="var(--viz-series-1)" opacity="0" rx="6"/>
+    ${grid}${xLabels}${bars}${directLabels}
+    <line x1="${L}" y1="${T + plotH}" x2="${W - R}" y2="${T + plotH}" stroke="var(--viz-axis)" stroke-width="1"/>
+  </svg>`;
+}
+
+function bindMonthly(monthly) {
+  const svg = $("#monthlySvg");
+  if (!svg) return;
+  const W = 760, H = 330, L = 58, R = 18, T = 30, B = 36;
+  const n = monthly.length, plotW = W - L - R;
+  const band = plotW / n;
+  const hover = svg.querySelector("#monthlyHover");
+  let active = -1;
+  const showAt = (i, cx, cy) => {
+    i = Math.max(0, Math.min(n - 1, i));
+    active = i;
+    const m = monthly[i];
+    hover.setAttribute("x", (L + band * i).toFixed(1));
+    hover.setAttribute("opacity", "0.07");
+    showTip(m.month, [
+      { color: "var(--viz-series-1)", value: moneyExact(m.amount), name: "销售额" },
+      { value: intFmt(m.orders) + " 单", name: "订单数" },
+    ], cx, cy);
+  };
+  svg.addEventListener("pointermove", e => {
+    const rect = svg.getBoundingClientRect();
+    const sx = (e.clientX - rect.left) / rect.width * W;
+    const i = Math.floor((sx - L) / band);
+    if (i < 0 || i > n - 1) { active = -1; hover.setAttribute("opacity", "0"); hideTip(); return; }
+    showAt(i, e.clientX, e.clientY);
+  });
+  svg.addEventListener("pointerleave", () => { active = -1; hover.setAttribute("opacity", "0"); hideTip(); });
+  svg.addEventListener("blur", () => { active = -1; hover.setAttribute("opacity", "0"); hideTip(); });
+  svg.addEventListener("keydown", e => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    let i = active < 0 ? n - 1 : active + (e.key === "ArrowRight" ? 1 : -1);
+    i = Math.max(0, Math.min(n - 1, i));
+    const rect = svg.getBoundingClientRect();
+    const px = rect.left + ((L + band * (i + 0.5)) / W) * rect.width;
+    const py = rect.top + rect.height * 0.35;
+    showAt(i, px, py);
+  });
+}
+
+/* ---------------- 订单状态 + 风险 ---------------- */
+function statusPanel(b) {
+  const list = b.statuses || [];
+  const rows = list.map(s => {
+    const pct = Math.max(0, Math.min(100, Number(s.share || 0)));
+    return `<div class="status-row" tabindex="0" data-status="${esc(s.status)}">
+      <span class="status-name">${esc(s.status)}</span>
+      <span class="meter" role="img" aria-label="${esc(s.status)} 占比 ${Number(s.share || 0).toFixed(1)}%">
+        <i style="width:${pct}%"></i></span>
+      <span class="status-val">${intFmt(s.orders)} 单 <span>· ${Number(s.share || 0).toFixed(1)}%</span></span>
+    </div>`;
+  }).join("");
+  const fake = Number(b.risk && b.risk.fake_ship || 0);
+  const open = Number(b.disputes && b.disputes.open || 0);
+  const totalDisp = Number(b.disputes && b.disputes.total || 0);
+  return `<section class="panel" aria-labelledby="statusTitle">
+    <div class="panel-head">
+      <div>
+        <div class="panel-title" id="statusTitle">本年订单状态</div>
+        <div class="panel-sub">按订单数统计 · 共 ${intFmt(b.status_total || 0)} 单</div>
+      </div>
+    </div>
+    <div class="status-list">${rows || `<div class="empty-viz" style="padding:20px">暂无订单数据</div>`}</div>
+    <div class="divider"></div>
+    <div class="risk-title">风险与售后</div>
+    <div class="risk-list">
+      <div class="risk-item">
+        <span class="risk-dot ${fake > 0 ? "crit" : "good"}">${fake > 0 ? "!" : "✓"}</span>
+        <div class="risk-main">
+          <div class="risk-name">虚假发货风险</div>
+          <div class="risk-desc">${fake > 0 ? "存在揽收超 24 小时的订单，建议尽快核查物流" : "暂无揽收超时订单"}</div>
+        </div>
+        <span class="risk-val">${intFmt(fake)} 单</span>
+      </div>
+      <div class="risk-item">
+        <span class="risk-dot ${open > 0 ? "warn" : "good"}">${open > 0 ? "!" : "✓"}</span>
+        <div class="risk-main">
+          <div class="risk-name">处理中纠纷</div>
+          <div class="risk-desc">${open > 0 ? "有纠纷等待商家或平台处理" : "当前没有待处理纠纷"}</div>
+        </div>
+        <span class="risk-val">${intFmt(open)} 单</span>
+      </div>
+      <div class="risk-item">
+        <span class="risk-dot good">≡</span>
+        <div class="risk-main">
+          <div class="risk-name">累计纠纷</div>
+          <div class="risk-desc">店铺历史全部纠纷数量</div>
+        </div>
+        <span class="risk-val">${intFmt(totalDisp)} 单</span>
+      </div>
+    </div>
+    <details class="data-table">
+      <summary>查看数据表</summary>
+      <div class="table-scroll"><table class="data">
+        <thead><tr><th>状态</th><th>订单数</th><th>占比</th></tr></thead>
+        <tbody>${list.map(s => `<tr><td>${esc(s.status)}</td><td>${intFmt(s.orders)}</td><td>${Number(s.share || 0).toFixed(1)}%</td></tr>`).join("")}</tbody>
+      </table></div>
+    </details>
+  </section>`;
+}
+
+async function load() {
+  try {
+    D = await api("/api/stats/merchant");
+  } catch (e) {
+    $("#dash").innerHTML = `<div class="empty-viz">仅商家账号可查看经营看板</div>`;
+    return;
+  }
+  render();
+}
 
 function render() {
   const b = D;
   $("#dashShop").textContent = b.shop || "";
   $("#dashUpdated").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-
-  const kpis = [
-    ["本周销售额", money(b.week.amount), `${b.week.orders} 单`, "#2b5c9b", "周"],
-    ["本月销售额", money(b.month.amount), `${b.month.orders} 单`, "#10b981", "月"],
-    ["本年销售额", money(b.year.amount), `${b.year.orders} 单`, "#8b5cf6", "年"],
-    ["客单价", money(b.month.amount / Math.max(b.month.orders, 1)), "按本月计", "#f59e0b", "¥"],
-  ];
   const trend = b.trend || [];
-  const maxAmt = Math.max(1, ...trend.map(t => t.amount));
-
+  const monthly = b.monthly || [];
   $("#dash").innerHTML = `
-    <div class="kpi-row">
-      ${kpis.map(([k, v, s, color, ico]) => `<div class="kpi-card" style="--accent:${color}">
-        <div class="kpi-head"><span class="kpi-ico">${ico}</span><span class="k">${esc(k)}</span></div>
-        <div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("")}
+    ${renderKpis(b)}
+    <div class="grid-main">
+      ${trendPanel(trend)}
+      ${categoryPanel(b)}
     </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <h3>近 14 日销售额</h3>
-        <span class="sub">横轴＝日期，纵轴＝当天成交金额（元）</span>
-        <div class="spacer"></div>
-        <span class="sub">峰值 ${money(maxAmt)}</span>
-      </div>
-      <div class="chart-wrap">${lineChart(trend, maxAmt)}</div>
-      <div class="chart-legend">
-        <span><i style="background:#2b5c9b"></i>每日销售额</span>
-        <span><i style="background:rgba(43,92,155,.18)"></i>趋势区域</span>
-      </div>
-    </div>
-
-    <div class="two-col">
-      <div class="panel">
-        <div class="panel-head"><h3>订单与售后</h3></div>
-        <div class="risk-line"><span>本周成交</span><span class="n">${b.week.orders} 单</span></div>
-        <div class="risk-line"><span>本月成交</span><span class="n">${b.month.orders} 单</span></div>
-        <div class="risk-line"><span>本年成交</span><span class="n">${b.year.orders} 单</span></div>
-        <div class="risk-line"><span>投诉纠纷</span><span class="n">${b.disputes.total} 单（处理中 ${b.disputes.open}）</span></div>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h3>风险提示</h3></div>
-        <div class="risk-line"><span>虚假发货</span><span class="n" style="color:${b.risk.fake_ship ? "var(--danger)" : "var(--ok)"}">${b.risk.fake_ship} 单</span></div>
-        <div class="risk-line"><span>处理中纠纷</span><span class="n" style="color:${b.disputes.open ? "var(--warn)" : "var(--ok)"}">${b.disputes.open} 单</span></div>
-        <div class="empty-hint" style="padding:14px 0 0;text-align:left;font-size:12px">
-          ${b.risk.fake_ship ? "存在揽收超 24 小时的订单，建议尽快核查物流。" : "暂无虚假发货风险。"}
-        </div>
-      </div>
+    <div class="grid-sub">
+      ${monthlyPanel(monthly)}
+      ${statusPanel(b)}
     </div>`;
+  bindTrend(trend);
+  bindMonthly(monthly);
+  bindCategories(b);
 }
 
-/* 带坐标轴/网格/数值标注的折线图（SVG，零依赖） */
-function lineChart(trend, maxAmt) {
-  // T 从 16 加到 40：峰值标注（y-12）需要空间，否则贴着 SVG 顶边被裁掉
-  const W = 760, H = 280, L = 52, R = 16, T = 40, B = 34;
-  const n = trend.length;
-  if (!n) return `<div class="empty-hint">暂无销售数据</div>`;
-  const plotW = W - L - R, plotH = H - T - B;
-  const x = i => L + (n === 1 ? plotW / 2 : plotW * i / (n - 1));
-  const y = v => T + plotH * (1 - v / maxAmt);
-  // 网格 + Y 轴刻度
-  const yTicks = [0, 0.25, 0.5, 0.75, 1];
-  const grid = yTicks.map(g => {
-    const yy = T + plotH * (1 - g);
-    return `<line x1="${L}" y1="${yy.toFixed(1)}" x2="${W - R}" y2="${yy.toFixed(1)}"
-                  stroke="var(--border)" stroke-width="1" ${g === 0 ? "" : 'stroke-dasharray="3 4"'}/>
-            <text x="${L - 8}" y="${(yy + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--muted)">${money(maxAmt * g)}</text>`;
-  }).join("");
-  // X 轴日期
-  const xLabels = trend.map((t, i) =>
-    `<text x="${x(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--muted)">${esc(t.date)}</text>`).join("");
-  // 区域 + 折线 + 数据点
-  const pts = trend.map((t, i) => `${x(i).toFixed(1)},${y(t.amount).toFixed(1)}`);
-  const area = `M ${x(0).toFixed(1)},${y(0).toFixed(1)} L ${pts.join(" L ")} L ${x(n - 1).toFixed(1)},${y(0).toFixed(1)} Z`;
-  const dots = trend.map((t, i) =>
-    `<circle cx="${x(i).toFixed(1)}" cy="${y(t.amount).toFixed(1)}" r="3.4" fill="#2b5c9b" stroke="var(--surface)" stroke-width="1.6"><title>${esc(t.date)}　${money(t.amount)}</title></circle>`).join("");
-  // 峰值标注：贴顶时改放点下方，避免被画布裁掉
-  const peak = trend.reduce((a, b) => (b.amount > a.amount ? b : a), trend[0]);
-  const pi = trend.indexOf(peak);
-  const peakY = y(peak.amount);
-  const peakLabelY = peakY - 12 < T - 6 ? peakY + 20 : peakY - 12;
-  const peakLabel = `<text x="${x(pi).toFixed(1)}" y="${peakLabelY.toFixed(1)}" text-anchor="middle"
-        font-size="10.5" fill="#2b5c9b" font-weight="600">${money(peak.amount)}</text>`;
-  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">
-    <defs>
-      <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#2b5c9b" stop-opacity=".26"/>
-        <stop offset="70%" stop-color="#2b5c9b" stop-opacity=".05"/>
-        <stop offset="100%" stop-color="#2b5c9b" stop-opacity="0"/>
-      </linearGradient>
-    </defs>
-    ${grid}${xLabels}
-    <path d="${area}" fill="url(#areaGrad)"/>
-    <polyline points="${pts.join(" ")}" fill="none" stroke="#2b5c9b" stroke-width="2.4"
-              stroke-linejoin="round" stroke-linecap="round"/>
-    ${dots}${peakLabel}
-    <line x1="${L}" y1="${T + plotH}" x2="${W - R}" y2="${T + plotH}" stroke="var(--border)" stroke-width="1"/>
-    <line x1="${L}" y1="${T}" x2="${L}" y2="${T + plotH}" stroke="var(--border)" stroke-width="1"/>
-  </svg>`;
-}
+(async function () {
+  await initShell();
+  await load();
+})();
 </script>
 </body>
 </html>

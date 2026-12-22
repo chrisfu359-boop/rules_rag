@@ -724,27 +724,100 @@ def merchant_stats(user: dict = Depends(sec.current_user)):
     from datetime import datetime, timedelta
     now = datetime.now().replace(microsecond=0)
 
-    def sum_since(ts):
-        r = common.fetch_all(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS s FROM t_order "
-            "WHERE shop_name=%s AND status NOT IN ('待付款','已关闭') AND paid_at>=%s",
-            (name, ts.strftime("%Y-%m-%d %H:%M:%S")))[0]
+    def fmt_ts(ts):
+        return ts.strftime("%Y-%m-%d %H:%M:%S")
+
+    def sum_range(a, b=None):
+        sql = ("SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS s FROM t_order "
+               "WHERE shop_name=%s AND status NOT IN ('待付款','已关闭') AND paid_at>=%s")
+        params = [name, fmt_ts(a)]
+        if b is not None:
+            sql += " AND paid_at<%s"
+            params.append(fmt_ts(b))
+        r = common.fetch_all(sql, tuple(params))[0]
         return {"orders": int(r["n"]), "amount": round(float(r["s"]), 2)}
+
+    def pct(cur, prev):
+        if not prev:
+            return None
+        return round((cur - prev) / prev * 100, 1)
 
     week_start = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0)
     month_start = now.replace(day=1, hour=0, minute=0, second=0)
     year_start = now.replace(month=1, day=1, hour=0, minute=0, second=0)
+    prev_week_start = week_start - timedelta(days=7)
+    prev_month_start = (month_start - timedelta(days=1)).replace(day=1, hour=0, minute=0, second=0)
+
+    week = sum_range(week_start)
+    month = sum_range(month_start)
+    year = sum_range(year_start)
+    # 同期对比：本周/本月截至当前时刻 vs 上周/上月同一时间段，避免月初、周初被整周期比下去
+    prev_week_end = min(prev_week_start + (now - week_start), week_start)
+    prev_month_end = min(prev_month_start + (now - month_start), month_start)
+    prev_week = sum_range(prev_week_start, prev_week_end)
+    prev_month = sum_range(prev_month_start, prev_month_end)
+
+    # 近 14 日趋势：金额 + 订单数
     since = (now - timedelta(days=13)).replace(hour=0, minute=0, second=0)
     rows = common.fetch_all(
-        "SELECT substr(paid_at,1,10) AS d, COALESCE(SUM(amount),0) AS s FROM t_order "
-        "WHERE shop_name=%s AND status NOT IN ('待付款','已关闭') AND paid_at>=%s "
-        "GROUP BY d ORDER BY d", (name, since.strftime("%Y-%m-%d %H:%M:%S")))
-    daily = {r["d"]: round(float(r["s"]), 2) for r in rows}
+        "SELECT substr(paid_at,1,10) AS d, COUNT(*) AS n, COALESCE(SUM(amount),0) AS s "
+        "FROM t_order WHERE shop_name=%s AND status NOT IN ('待付款','已关闭') AND paid_at>=%s "
+        "GROUP BY d ORDER BY d", (name, fmt_ts(since)))
+    daily = {r["d"]: (int(r["n"]), round(float(r["s"]), 2)) for r in rows}
     trend = []
     for i in range(14):
         day = since + timedelta(days=i)
-        trend.append({"date": day.strftime("%m-%d"),
-                      "amount": daily.get(day.strftime("%Y-%m-%d"), 0)})
+        n, s = daily.get(day.strftime("%Y-%m-%d"), (0, 0))
+        trend.append({"date": day.strftime("%m-%d"), "amount": s, "orders": n})
+
+    # 近 12 个月趋势
+    total_month = now.year * 12 + (now.month - 1)
+    month_keys = []
+    for k in range(11, -1, -1):
+        t = total_month - k
+        y, m = divmod(t, 12)
+        month_keys.append((f"{y:04d}-{m + 1:02d}", f"{m + 1}月"))
+    first_month = (month_start - timedelta(days=31 * 11)).replace(day=1, hour=0, minute=0, second=0)
+    mrows = common.fetch_all(
+        "SELECT substr(paid_at,1,7) AS m, COUNT(*) AS n, COALESCE(SUM(amount),0) AS s "
+        "FROM t_order WHERE shop_name=%s AND status NOT IN ('待付款','已关闭') AND paid_at>=%s "
+        "GROUP BY m ORDER BY m", (name, fmt_ts(first_month)))
+    mday = {r["m"]: (int(r["n"]), round(float(r["s"]), 2)) for r in mrows}
+    monthly = []
+    for key, label in month_keys:
+        n, s = mday.get(key, (0, 0))
+        monthly.append({"month": key, "label": label, "amount": s, "orders": n})
+
+    # 本年的品类销售占比（前 4 类 + 其他）
+    crows = common.fetch_all(
+        "SELECT category, COUNT(*) AS n, COALESCE(SUM(amount),0) AS s FROM t_order "
+        "WHERE shop_name=%s AND status NOT IN ('待付款','已关闭') AND paid_at>=%s "
+        "GROUP BY category ORDER BY s DESC", (name, fmt_ts(year_start)))
+    craw = [{"category": r["category"] or "其他", "orders": int(r["n"]),
+             "amount": round(float(r["s"]), 2)} for r in crows]
+    top = craw[:4]
+    rest = craw[4:]
+    if rest:
+        top.append({"category": "其他", "orders": sum(x["orders"] for x in rest),
+                    "amount": round(sum(x["amount"] for x in rest), 2)})
+    cat_total = sum(x["amount"] for x in top)
+    categories = [{**x, "share": round(x["amount"] / cat_total * 100, 1) if cat_total else 0}
+                  for x in top]
+
+    # 本年的订单状态分布（按订单数）
+    srows = common.fetch_all(
+        "SELECT status, COUNT(*) AS n FROM t_order WHERE shop_name=%s AND paid_at>=%s "
+        "GROUP BY status", (name, fmt_ts(year_start)))
+    smap = {r["status"]: int(r["n"]) for r in srows}
+    order_pref = ["已完成", "已发货", "待发货", "售后中", "待付款", "已关闭"]
+    st_total = sum(smap.values())
+    statuses = []
+    for sname in order_pref + [k for k in smap if k not in order_pref]:
+        n = int(smap.get(sname, 0))
+        if n or sname in order_pref:
+            statuses.append({"status": sname, "orders": n,
+                             "share": round(n / st_total * 100, 1) if st_total else 0})
+
     try:
         fake = int(common.fetch_all(
             "SELECT COUNT(*) AS n FROM t_order WHERE shop_name=%s AND picked_at IS NOT NULL "
@@ -755,8 +828,15 @@ def merchant_stats(user: dict = Depends(sec.current_user)):
     disp_open = int(common.fetch_all(
         "SELECT COUNT(*) AS n FROM t_dispute WHERE shop_id=%s AND status NOT IN ('resolved','closed')",
         (sid,))[0]["n"])
-    return {"shop": name, "week": sum_since(week_start), "month": sum_since(month_start),
-            "year": sum_since(year_start), "trend": trend,
+    return {"shop": name, "week": week, "month": month, "year": year, "trend": trend,
+            "monthly": monthly, "categories": categories, "categories_total": cat_total,
+            "statuses": statuses, "status_total": st_total,
+            "deltas": {
+                "week": {"prev_amount": prev_week["amount"], "prev_orders": prev_week["orders"],
+                         "pct": pct(week["amount"], prev_week["amount"])},
+                "month": {"prev_amount": prev_month["amount"], "prev_orders": prev_month["orders"],
+                          "pct": pct(month["amount"], prev_month["amount"])},
+            },
             "risk": {"fake_ship": fake},
             "disputes": {"total": disp, "open": disp_open}}
 
