@@ -221,9 +221,9 @@ python eval/run_regression.py
 python eval/gate.py
 ```
 
-评测集包含 300 条分层题目（`data/eval/eval_300.csv`），`eval/gate.py` 对照 `reports/baseline.json` 校验四项指标：条款引用准确率、时效正确率（端到端）、时效一致性、高风险漏答率。无向量/精排环境自动退回 BM25，评测结果与基线在同一环境签名下比较。
+项目在 `data/eval/eval_300.csv` 中准备了 300 道带标准答案的测试题（评测集）。每次修改后运行 `eval/run_regression.py` 执行回归测试，再由 `eval/gate.py` 对照 `reports/baseline.json` 中的基线检查四项指标：条款引用准确率、时效正确率（端到端）、时效一致性、高风险漏答率。
 
-CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：四套端到端测试 + 评测回归与门禁。更多说明见 [测试与评测](docs/evaluation.md)。
+如果没有安装向量检索或精排模型，系统会自动改用 BM25 关键词检索；评测结果只在相同的环境配置下与基线比较。CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，会自动运行四套端到端测试、评测回归和门禁检查。详细说明见 [测试与评测](docs/evaluation.md)。
 
 ## 文档
 
