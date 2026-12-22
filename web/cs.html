@@ -699,13 +699,14 @@ function startPoll() {
 function renderTrace(q, r) {
   const box = $("#trBody");
   const layers = (r.trace && r.trace.layers) || [];
+  const stateCls = s => s === "hit" ? "hit" : s === "miss" ? "miss" : "skip";
+  const stateTxt = s => s === "hit" ? "命中" : s === "miss" ? "未命中" : "跳过";
   const step = (no, title, state, detail) => `
-    <div class="step ${state}">
+    <div class="step ${stateCls(state)}">
       <div class="step-no">${no}</div>
       <div class="step-main">
         <div class="step-title">${esc(title)}
-          <span class="res ${state === "hit" ? "hit" : state === "miss" ? "miss" : "skip"}">
-            ${state === "hit" ? "命中" : state === "miss" ? "未命中" : "跳过"}</span></div>
+          <span class="res ${stateCls(state)}">${stateTxt(state)}</span></div>
         ${detail ? `<div class="step-detail">${detail}</div>` : ""}
       </div>
     </div>`;
@@ -716,36 +717,7 @@ function renderTrace(q, r) {
   const L = {};
   layers.forEach(x => L[x.layer] = x);
 
-  // 会话已转平台介入 / 店铺停业：在进入四级漏斗之前就被规则拦截，
-  // 既不查缓存也不检索。以前没单独处理这两种层，四级会全部显示"跳过"，
-  // 看起来像链路卡住了，还会误显示"机器人独立应答"。
-  const sp = L["escalated"] || L["shop_suspended"];
-  if (sp) {
-    const isEsc = !!L["escalated"];
-    const spTitle = isEsc ? "会话已转平台介入" : "店铺暂停营业";
-    const spDetail = isEsc
-      ? `已转入平台纠纷流程${sp.dispute_no ? "（" + sp.dispute_no + "）" : ""}，不再进入机器人漏斗`
-      : "店铺处于停业或清退状态，客服暂停接待，已记录诉求并提示走平台介入";
-    box.innerHTML = `
-      <div style="font-size:12.5px;color:var(--text-2);margin-bottom:8px">
-        提问：<b style="color:var(--text)">${esc(q)}</b></div>
-      <div class="step hit">
-        <div class="step-no">规</div>
-        <div class="step-main">
-          <div class="step-title">${esc(spTitle)} <span class="res hit">命中</span></div>
-          <div class="step-detail">${esc(spDetail)}</div>
-        </div>
-      </div>
-      <div class="legend2">
-        <span>总耗时 <b style="color:var(--text)">${r.latency_ms || 0} ms</b></span>
-        <span>结果 <b style="color:var(--text)">${isEsc ? "转平台介入" : "店铺停业提示"}</b></span>
-        ${r.intent ? `<span>意图 <b style="color:var(--text)">${esc(r.intent)}</b></span>` : ""}
-      </div>`;
-    return;
-  }
-
   // 带单核查不走四级漏斗：事实取订单库、条款取规则库原文，既不检索也不调模型。
-  // 硬套四级会显示"四层全跳过"，看起来像什么都没做——比不显示更误导。
   const cb = L["case_brief"];
   if (cb) {
     box.innerHTML = `
@@ -766,56 +738,136 @@ function renderTrace(q, r) {
     return;
   }
 
-  // ① Redis
   const rd = L["redis"];
-  html += step("①", "Redis 精确缓存", rd ? (rd.hit ? "hit" : "miss") : "skip",
-    rd ? (rd.hit ? `key <code>${esc((rd.key || "").slice(0, 28))}…</code> · 直接返回`
-                 : `key <code>${esc((rd.key || "").slice(0, 28))}…</code> · 无此问题`) : "");
-
-  // ② 知识库
   const fq = L["faq_bm25"];
-  let fdet = "";
-  if (fq && fq.top && fq.top.length) {
-    fdet = fq.top.slice(0, 3).map((t, i) =>
-      `${i === 0 ? "" : "· "}${esc(t.q)} <b style="color:${t.sim >= fq.threshold ? "var(--ok)" : "var(--text-2)"}">
-        ${Number(t.sim).toFixed(3)}</b>`).join("<br>") +
-      `<br>阈值 ${fq.threshold} · 覆盖率 cov ${fq.top[0].cov}
-       · BM25 强度 ${fq.top[0].sat}`;
-  }
-  const audLabel = { buyer: "店铺知识库", merchant: "规则库", ops: "规范库" };
-  const aud = (fq && fq.audience) || (BOARD && BOARD.audience) || "buyer";
-  html += step("②", "MySQL " + (audLabel[aud] || "知识库") + " · BM25",
-               fq ? (fq.hit ? "hit" : "miss") : "skip", fdet);
-
-  // ③ RAG 条款检索（规则/治理板块才有）
   const rg = L["rag"];
+  const lm = L["llm"];
+  const hd = L["handoff"];
+  const fh = L["force_handoff"];
+  const tk = L["human_takeover"];
+  const es = L["escalated"];
+  const ss = L["shop_suspended"];
+
+  // 前置规则：会话状态 / 强制转人工在进入检索漏斗之前就拦截。
+  let blockReason = "";
+  if (es) blockReason = "会话已转平台介入";
+  else if (ss) blockReason = "店铺暂停营业";
+  else if (tk) blockReason = "会话已由人工接管";
+  else if (fh) blockReason = "前置规则已转人工";
+  const blocked = !!blockReason;
+  const skipWhy = blocked ? `未执行：${blockReason}` : "未执行";
+
+  if (es) {
+    html += step("规", "会话已转平台介入", "hit",
+      `已转入平台纠纷流程${es.dispute_no ? `（${esc(es.dispute_no)}）` : ""}，在进入漏斗前直接返回`);
+  } else if (ss) {
+    html += step("规", "店铺暂停营业", "hit",
+      `店铺状态 <code>${esc(ss.status || "")}</code> · 客服暂停接待${ss.ticket_id ? ` · 工单 #${ss.ticket_id}` : ""}`);
+  } else if (tk) {
+    html += step("规", "人工已接管会话", "hit", "机器人不插嘴，消息只落库等待人工回复");
+  } else if (fh) {
+    html += step("规", "前置规则转人工", "hit",
+      `${esc(fh.label || fh.reason || "命中转人工规则")}${fh.ticket_id ? ` · 工单 #${fh.ticket_id}` : ""}`);
+  }
+
+  // ① Redis 精确缓存
+  if (rd) {
+    html += step("①", "Redis 精确缓存", rd.hit ? "hit" : "miss",
+      `key <code>${esc((rd.key || "").slice(0, 28))}…</code> · ${rd.hit ? "命中，直接返回" : "无此问题，继续向下"}`);
+  } else {
+    html += step("①", "Redis 精确缓存", "skip", skipWhy);
+  }
+
+  // ② MySQL 知识库 · BM25
+  const audLabel = { buyer: "店铺知识库", merchant: "规则库", ops: "规范库" };
+  const aud = (r.trace && r.trace.audience) || (fq && fq.audience) || (BOARD && BOARD.audience) || "buyer";
+  const kbTitle = "MySQL " + (audLabel[aud] || "知识库") + " · BM25";
+  if (fq) {
+    let fdet = "";
+    if (fq.top && fq.top.length) {
+      fdet = fq.top.slice(0, 3).map((t, i) =>
+        `${i === 0 ? "" : "· "}${esc(t.q)} <b style="color:${t.sim >= fq.threshold ? "var(--ok)" : "var(--text-2)"}">
+          ${Number(t.sim).toFixed(3)}</b>`).join("<br>") +
+        `<br>阈值 ${fq.threshold} · 覆盖率 cov ${fq.top[0].cov}
+         · BM25 强度 ${fq.top[0].sat}`;
+    } else if (!fq.hit) {
+      fdet = `没有候选问题，或相似度低于阈值 ${fq.threshold}`;
+    }
+    html += step("②", kbTitle, fq.hit ? "hit" : "miss", fdet);
+  } else {
+    html += step("②", kbTitle, "skip", skipWhy);
+  }
+
+  // ③ RAG 条款检索（规则/治理板块启用；店铺板块走 FAQ）
   if (rg) {
     let rdet = "";
     if (rg.top && rg.top.length) {
       rdet = rg.top.slice(0, 3).map((t, i) =>
         `${i === 0 ? "" : "· "}《${esc(t.doc)}》${esc(t.no)} <b>${Number(t.score).toFixed(3)}</b>`)
         .join("<br>") + "<br>BM25 ∥ 向量(Milvus) → RRF → 精排";
+    } else if (!rg.hit) {
+      rdet = "未检索到相关条款";
     }
     html += step("③", "RAG 条款检索", rg.hit ? "hit" : "miss", rdet);
+  } else {
+    let why;
+    if (blocked) why = skipWhy;
+    else if (rd && rd.hit) why = "未执行：Redis 已命中，直接返回";
+    else if (aud === "buyer") why = "店铺客服板块使用 FAQ 与店铺话术，不启用条款检索";
+    else why = "未执行";
+    html += step("③", "RAG 条款检索", "skip", why);
   }
 
-  // ④ 大模型
-  const lm = L["llm"];
-  html += step("④", "大模型生成", lm ? (lm.hit ? "hit" : "miss") : "skip",
-    lm ? (lm.hit ? `模型 ${esc((lm.meta || {}).model || "")} · ${((lm.meta || {}).ms || 0)}ms`
-                 : `未调用或调用失败：${esc((lm.meta || {}).error || "handoff")}`) : "");
+  // ④ 大模型生成
+  if (lm) {
+    const meta = lm.meta || {};
+    const ldet = lm.hit
+      ? `模型 ${esc(meta.model || "大模型")} · ${meta.ms || 0}ms${lm.handoff ? " · 建议转人工" : ""}`
+      : `未调用或调用失败：${esc(meta.error || (lm.handoff ? "建议转人工" : "handoff"))}`;
+    html += step("④", "大模型生成", lm.hit ? "hit" : "miss", ldet);
+  } else {
+    let why = skipWhy;
+    if (!blocked) {
+      if (rd && rd.hit) why = "未执行：Redis 已命中，直接返回";
+      else if (fq && fq.hit) why = "未执行：MySQL 知识库已命中，直接返回";
+      else why = "未执行";
+    }
+    html += step("④", "大模型生成", "skip", why);
+  }
 
-  // ⑤ 人工
-  const hd = L["handoff"] || L["force_handoff"];
-  const tk = L["human_takeover"];
-  html += step("⑤", "人工兜底", (hd || tk) ? "hit" : "skip",
-    hd ? `工单 #${hd.ticket_id}${hd.reason ? " · " + esc(hd.reason) : ""}` :
-    tk ? "会话已由人工接管" : "机器人独立应答，无需人工");
+  // ⑤ 人工兜底
+  let hstate = "skip", hdet;
+  if (hd) {
+    hstate = "hit";
+    hdet = `工单 #${hd.ticket_id}${hd.reason ? " · " + esc(hd.reason) : ""}`;
+  } else if (fh) {
+    hstate = "hit";
+    hdet = `工单 #${fh.ticket_id || "-"} · ${esc(fh.label || fh.reason || "强制转人工")}`;
+  } else if (es) {
+    hstate = "hit";
+    hdet = `已转平台纠纷流程${es.dispute_no ? `（${esc(es.dispute_no)}）` : ""}，不创建客服工单`;
+  } else if (ss) {
+    hstate = "hit";
+    hdet = ss.ticket_id ? `工单 #${ss.ticket_id} · 店铺停业` : "店铺停业或清退，已记录诉求";
+  } else if (tk) {
+    hstate = "hit";
+    hdet = "会话已由人工接管，机器人不回复";
+  } else if (rd && rd.hit) {
+    hdet = "未进入人工：Redis 已命中";
+  } else if (fq && fq.hit) {
+    hdet = "未进入人工：MySQL 知识库已命中";
+  } else if (lm && lm.hit && !lm.handoff) {
+    hdet = "机器人独立应答，无需人工";
+  } else {
+    hdet = "无需人工";
+  }
+  html += step("⑤", "人工兜底", hstate, hdet);
 
   const cost = r.latency_ms || 0;
+  const srcTxt = es ? "转平台介入" : ss ? "店铺停业提示" : (SRC_CN[r.source] || r.source);
   html += `<div class="legend2">
       <span>总耗时 <b style="color:var(--text)">${cost} ms</b></span>
-      <span>结果 <b style="color:var(--text)">${esc(SRC_CN[r.source] || r.source)}</b></span>
+      <span>结果 <b style="color:var(--text)">${esc(srcTxt)}</b></span>
       ${r.intent ? `<span>意图 <b style="color:var(--text)">${esc(r.intent)}</b></span>` : ""}
     </div>`;
   box.innerHTML = html;

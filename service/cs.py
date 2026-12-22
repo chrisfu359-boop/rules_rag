@@ -435,7 +435,8 @@ def handle(sid: str, text: str, sender_role: str = "buyer") -> dict:
                     "ticket_id": None, "score": 0, "faq_id": None, "intent": ii,
                     "latency_ms": int((time.time() - t0) * 1000),
                     "trace": {"layers": [{"layer": "escalated", "hit": True,
-                                          "dispute_no": (d or {}).get("dispute_no", "")}]}}
+                                          "dispute_no": (d or {}).get("dispute_no", "")}],
+                              "scope": scope, "audience": aud}}
 
         # 会话建立后店铺被停业：不能再让机器人按话术接待。
         # 这里不抛错而是落一条说明 + 工单，因为买家的消息已经发出去了，
@@ -454,7 +455,8 @@ def handle(sid: str, text: str, sender_role: str = "buyer") -> dict:
                     "score": 0, "faq_id": None, "intent": ii,
                     "latency_ms": int((time.time() - t0) * 1000),
                     "trace": {"layers": [{"layer": "shop_suspended", "hit": True,
-                                          "status": st}]}}
+                                          "status": st, "ticket_id": tid}],
+                              "scope": scope, "audience": aud}}
 
     ok, _ = cache.rate_ok(f"cs:{sid}", RATE_LIMIT)
     if not ok:
@@ -483,7 +485,8 @@ def handle(sid: str, text: str, sender_role: str = "buyer") -> dict:
         pri = 9 if reason in ("complaint", "fraud", "legal") else \
               7 if reason == "user_request" else 6
         tid = _ticket(sid, reason, q, label, priority=pri)
-        trace["layers"].append({"layer": "force_handoff", "hit": True, "reason": reason})
+        trace["layers"].append({"layer": "force_handoff", "hit": True, "reason": reason,
+                                "label": label, "ticket_id": tid})
         return {"reply": reply, "source": "rule", "handoff": True, "ticket_id": tid,
                 "score": 0, "faq_id": None, "intent": intent,
                 "latency_ms": int((time.time() - t0) * 1000), "trace": trace}
