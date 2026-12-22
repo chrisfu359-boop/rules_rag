@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import os
 import re
 import time
@@ -85,6 +86,13 @@ def _load_dotenv() -> None:
         print("[llm] .env 解析失败:", str(e)[:80])
 
 
+def redact_text(text):
+    """模型出网前替换常见联系方式、长单号和密钥。不能替代数据分级。"""
+    text = re.sub(r"(?i)[\w.+-]+@[\w.-]+\.[a-z]{2,}", "[邮箱]", text)
+    text = re.sub(r"(?<!\d)\d{11,20}[Xx]?(?!\d)", "[编号]", text)
+    return re.sub(r"(?i)\b(?:sk-|bearer\s+)[\w.-]{8,}", "[凭据]", text)
+
+
 class LLMClient:
     def __init__(self) -> None:
         _load_dotenv()
@@ -104,17 +112,21 @@ class LLMClient:
         self.temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
         self.enabled = os.getenv("LLM", "auto").strip().lower() not in ("0", "off", "false")
 
+        self._lock = threading.RLock()
+        self._slots = threading.BoundedSemaphore(3)
         self._client = None
         self._failed = False
         self.calls = 0
         self.failures = 0
+        self.consecutive_failures = 0
+        self.retry_at = 0.0
         self.total_tokens = 0
         self.last_ms = 0.0
         self.last_error = ""
 
     # ---------- 可用性 ----------
     def available(self) -> bool:
-        if not self.enabled or self._failed:
+        if os.getenv("FM_OFFLINE")=="1" or not self.enabled or self._failed or time.monotonic() < self.retry_at:
             return False
         return bool(self.base_url and self.model and (self.api_key or self.provider == "ollama"))
 
@@ -140,6 +152,7 @@ class LLMClient:
             "failures": self.failures,
             "total_tokens": self.total_tokens,
             "last_ms": self.last_ms,
+            "cooldown_s": max(0,round(self.retry_at-time.monotonic(),1)),
             "last_error": self.last_error[:160] if self.last_error else "",
         }
 
@@ -150,31 +163,60 @@ class LLMClient:
         if not self.available():
             return None, {"error": "not_configured"}
 
-        t0 = time.time()
+        if not self._slots.acquire(timeout=0.35):
+            return None, {"error":"busy"}
         try:
+            return self._request(messages, temperature, max_tokens)
+        finally:
+            self._slots.release()
+
+    def _request(self, messages, temperature, max_tokens):
+        t0 = time.monotonic()
+        try:
+            safe = [{**m, "content":redact_text(m["content"])}
+                    if isinstance(m.get("content"), str) else m for m in messages]
             resp = self.client.chat.completions.create(
                 model=self.model,
-                messages=messages,
+                messages=safe,
                 temperature=self.temperature if temperature is None else temperature,
                 max_tokens= max_tokens or self.max_tokens,
             )
             text = (resp.choices[0].message.content or "").strip()
             usage = getattr(resp, "usage", None)
             tokens = int(getattr(usage, "total_tokens", 0) or 0)
-            self.last_ms = round((time.time() - t0) * 1000, 1)
-            self.calls += 1
-            self.total_tokens += tokens
-            return text, {"ms": self.last_ms, "tokens": tokens, "model": self.model}
+            ms = round((time.monotonic() - t0) * 1000, 1)
+            if not text:
+                raise ValueError("empty output")
+            with self._lock:
+                self.last_ms = ms
+                self.consecutive_failures = 0
+                if self.retry_at <= time.monotonic():
+                    self.last_error = ""
+                    self.retry_at = 0.0
+                self.calls += 1
+                self.total_tokens += tokens
+            return text, {"ms": ms, "tokens": tokens, "model": self.model}
         except Exception as e:
-            self.last_ms = round((time.time() - t0) * 1000, 1)
-            self.failures += 1
-            self.last_error = f"{type(e).__name__}: {str(e)[:200]}"
-            print(f"[llm] 调用失败，本次降级模板: {self.last_error[:120]}")
-            # 连续失败 5 次标记不可用，避免每个请求都白等一个超时
-            if self.failures >= 5 and self.calls == 0:
-                self._failed = True
-                print("[llm] 连续失败，本次进程内关闭 LLM 通道")
-            return None, {"error": self.last_error[:200], "ms": self.last_ms}
+            ms = round((time.monotonic() - t0)*1000,1)
+            limited = getattr(e,"status_code",None)==429
+            error = "rate_limited" if limited else type(e).__name__
+            cooldown = 0
+            if limited:
+                headers = getattr(getattr(e,"response",None),"headers",{})
+                try:
+                    cooldown = min(120,max(1,int(headers.get("retry-after",10))))
+                except (TypeError, ValueError):
+                    cooldown = 10
+            with self._lock:
+                self.last_ms, self.last_error = ms,error
+                self.failures += 1
+                self.consecutive_failures += 1
+                if self.consecutive_failures >= 5:
+                    cooldown=max(cooldown,60)
+                if cooldown:
+                    self.retry_at=max(self.retry_at,time.monotonic()+cooldown)
+            print("[llm] 生成失败，退回模板：",error)
+            return None, {"error":error,"ms":ms}
 
 
 _client: LLMClient | None = None

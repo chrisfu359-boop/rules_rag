@@ -313,7 +313,11 @@ init();
 
 async function init() {
   me = await initShell();
-  const stats = await api("/api/stats", { quiet: true }).catch(() => null);
+  // /api/stats 是平台内部统计，只对运营/管理员开放（R-08）；
+  // 其余角色别去打这个接口，免得页面上留一串 403。
+  const stats = (me.role === "ops" || me.role === "admin")
+    ? await api("/api/stats", { quiet: true }).catch(() => null)
+    : null;
   if (stats) {
     $("#ruleVer").textContent = `规则库 ${stats.rule_version}`;
     // 技术/数据库指标只在系统端（管理员）展示；商家/运营/买家不需要看实现细节。
@@ -321,7 +325,7 @@ async function init() {
       const rt = stats.runtime || {};
       $("#topPills").innerHTML = `
         <span class="pill">条款 <b>${stats.clauses}</b></span>
-        <span class="pill">向量 <b>${(rt.vector?.backend || "-").split("(")[0]}</b></span>
+        <span class="pill">向量 <b>${rt.vector?.ready ? esc(rt.vector.backend.split("(")[0]) : "降级"}</b></span>
         <span class="pill">精排 <b>${rt.rerank?.enabled ? "on" : "off"}</b></span>
         <span class="pill">大模型 <b>${rt.llm?.available ? esc(rt.llm.model) : "模板"}</b></span>`;
     } else {
@@ -448,7 +452,7 @@ function renderSysBoard(m) {
      <div class="biz-kpi"><span class="k">问答</span><span class="v">${(m.qa || {}).n || 0}</span></div>`,
     barsSvg(risk, t => rc[t.label] || "#2b5c9b"),
     `<div>📚 现行条款 <b>${rt.clauses || 0}</b> 条</div>
-     <div>🧭 向量 <b>${v.loaded ? "启用" : "降级"}</b> · 精排 <b>${rk.enabled ? "启用" : "降级"}</b></div>
+     <div>🧭 向量 <b>${v.ready ? "启用" : "降级"}</b> · 精排 <b>${rk.enabled ? "启用" : "降级"}</b></div>
      <div>🤖 大模型 <b>${ll.available ? esc(ll.model) : "模板生成"}</b></div>`,
     "条款风险分布（L1 可直接答 / L2 需条款 / L3 转人工）");
 }

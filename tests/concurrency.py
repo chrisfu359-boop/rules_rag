@@ -50,7 +50,9 @@ def main() -> int:
     n_req = int(sys.argv[1]) if len(sys.argv) > 1 else 300
     n_conc = int(sys.argv[2]) if len(sys.argv) > 2 else 20
 
-    env = {**os.environ, "DB_BACKEND": "sqlite", "RERANK": "off",
+    # 压测打的是旧版 /api/ask —— 该路由只在 demo/test 环境注册，
+    # 所以这里显式指定 APP_ENV=test（不是为了让生产路由重新开放）。
+    env = {**os.environ, "DB_BACKEND": "sqlite", "RERANK": "off", "APP_ENV": "test",
            "VECTOR_BACKEND": "npz", "SQLITE_PATH": str(ROOT / "data" / "_conc.db")}
     shutil.copy(ROOT / "data" / "rules.db", env["SQLITE_PATH"])
     (ROOT / "logs").mkdir(parents=True, exist_ok=True)

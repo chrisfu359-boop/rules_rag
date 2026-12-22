@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>规则更新 · 丰贸电商平台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+         background:#f5f6f8; color:#1f2430; }
+  header { background:#1f2430; color:#fff; padding:14px 24px; display:flex; gap:16px; align-items:center; }
+  header b { font-size:16px; } header a { color:#9fb4ff; text-decoration:none; }
+  main { max-width:1080px; margin:0 auto; padding:20px; }
+  .card { background:#fff; border:1px solid #e3e6ec; border-radius:10px; padding:18px; margin-bottom:18px; }
+  .card h3 { margin:0 0 12px; font-size:15px; }
+  label { display:block; font-size:12px; color:#5b6478; margin:10px 0 4px; }
+  input[type=text], input[type=file], select, textarea {
+    width:100%; padding:8px 10px; border:1px solid #d6dae3; border-radius:6px; font:inherit; background:#fff; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  button { padding:8px 14px; border-radius:6px; border:1px solid #d6dae3; background:#fff;
+           cursor:pointer; font:inherit; }
+  button.primary { background:#3b6ef5; border-color:#3b6ef5; color:#fff; }
+  button.danger { background:#fff1f0; border-color:#ffc9c4; color:#c0392b; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:8px 6px; border-bottom:1px solid #eef0f4; vertical-align:top; }
+  th { color:#5b6478; font-weight:600; font-size:12px; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; background:#eef1f8; }
+  .tag.published{background:#e6f7ee;color:#137a4b} .tag.failed{background:#fdecea;color:#c0392b}
+  .tag.ready{background:#eaf0ff;color:#2f57c8} .tag.noop{background:#f0f0f0;color:#666}
+  .tag.scheduled{background:#fff6e5;color:#a8700a} .tag.rolled_back{background:#f3ecff;color:#6b3fb8}
+  .warn { background:#fff8e6; border:1px solid #ffe1a8; color:#8a5a00; padding:8px 10px; border-radius:6px; }
+  .err { background:#fdecea; border:1px solid #ffc9c4; color:#a12b1d; padding:8px 10px; border-radius:6px; }
+  .muted { color:#8a93a6; font-size:12px; }
+  pre { white-space:pre-wrap; word-break:break-word; font-size:12px; background:#fafbfc;
+        padding:8px; border-radius:6px; border:1px solid #eef0f4; margin:4px 0 0; }
+  .del { color:#c0392b; } .add { color:#137a4b; } .mod { color:#2f57c8; }
+  #msg { margin-bottom:12px; }
+</style>
+</head>
+<body>
+<header>
+  <b>丰贸电商平台</b>
+  <a href="/admin">← 系统管理</a>
+  <a href="/rules">规则库</a>
+  <span class="muted" id="ver"></span>
+</header>
+<main>
+  <div id="msg"></div>
+
+  <div class="card">
+    <h3>1. 上传规则文件</h3>
+    <div class="muted">支持 .txt / .md / .html / .docx / 可提取文本的 .pdf，单文件上限以服务端配置为准。
+      上传只保存到隔离目录并计算哈希，<b>不会改变线上规则</b>。</div>
+    <div class="grid2">
+      <div><label>规则文件</label><input type="file" id="fFile"></div>
+      <div><label>更新模式</label>
+        <select id="fMode">
+          <option value="replace">完整替换（文件中缺失的旧条款判定为下线）</option>
+          <option value="append">仅新增（不因缺失而下线旧条款）</option>
+        </select></div>
+      <div><label>文档名称（与已有文档同名则更新该文档）</label><input type="text" id="fName"></div>
+      <div><label>文档类型</label>
+        <select id="fType"><option value="platform">平台规则</option>
+          <option value="regulation">法规</option></select></div>
+      <div><label>平台 / 发布主体</label><input type="text" id="fPlatform" value="淘宝"></div>
+      <div><label>官方来源 URL（必填，http/https）</label><input type="text" id="fUrl"></div>
+      <div><label>生效时间</label><input type="text" id="fEff" placeholder="2026-01-01"></div>
+      <div><label>目标文档 ID（可选，明确指定要更新的已有文档）</label><input type="text" id="fTarget"></div>
+    </div>
+    <label>更新说明</label><textarea id="fNote" rows="2"></textarea>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="btnUpload">上传并解析</button>
+      <span class="muted" id="upHint"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2. 批次记录</h3>
+    <div class="row" style="margin-bottom:10px">
+      <button id="btnRefresh">刷新</button>
+      <span class="muted">选中批次可查看差异、发布或回滚。</span>
+    </div>
+    <table><thead><tr>
+      <th>批次</th><th>文档</th><th>状态</th><th>新增/修改/下线/无变化</th>
+      <th>版本</th><th>时间</th><th></th>
+    </tr></thead><tbody id="tBody"></tbody></table>
+  </div>
+
+  <div class="card" id="detailCard" style="display:none">
+    <h3>3. 变更预览 <span class="muted" id="dTitle"></span></h3>
+    <div id="dBox"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="btnPublish">立即发布</button>
+      <button id="btnConfirm" hidden>确认复核</button>
+      <button id="btnReparse" hidden>重新解析</button>
+      <input type="text" id="fSchedule" style="max-width:220px" placeholder="预约生效：2026-01-01 08:00:00">
+      <button id="btnSchedule">预约发布</button>
+      <button class="danger" id="btnRollback">回滚该批次</button>
+      <button id="btnCancel">取消批次</button>
+    </div>
+    <div class="muted" style="margin-top:8px">
+      回滚只允许作用于「尚未被后续变更覆盖的最新已发布批次」；被覆盖时会明确报冲突。
+      回滚后规则版本会再次递增，不会退回旧缓存版本号。
+    </div>
+  </div>
+</main>
+<script>
+let current = null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function msg(text, kind) {
+  const el = $("#msg");
+  el.className = kind === "err" ? "err" : (kind === "warn" ? "warn" : "");
+  el.textContent = text || "";
+}
+
+async function api(url, opt) {
+  const r = await fetch(url, Object.assign({credentials: "same-origin"}, opt || {}));
+  let body = null;
+  try { body = await r.json(); } catch (e) { body = null; }
+  if (!r.ok) throw new Error((body && (body.detail || body.error)) || ("HTTP " + r.status));
+  return body;
+}
+
+function tag(status, text) {
+  return `<span class="tag ${esc(status)}">${esc(text || status)}</span>`;
+}
+
+async function refresh() {
+  try {
+    const d = await api("/api/admin/rules/imports?limit=50");
+    $("#tBody").innerHTML = (d.items || []).map(b => `<tr>
+      <td class="muted">${esc(b.batch_id)}</td>
+      <td>${esc(b.doc_name)}<div class="muted">${esc(b.orig_filename)}</div></td>
+      <td>${tag(b.status, b.status_text)}${b.needs_review ? ' <span class="muted">待确认</span>' : ''}</td>
+      <td>+${b.counts.add} / ~${b.counts.mod} / -${b.counts.del} / =${b.counts.same}</td>
+      <td class="muted">${esc(b.rule_version_before)}→${esc(b.rule_version_after)}</td>
+      <td class="muted">${esc(b.created_at)}</td>
+      <td><button data-bid="${esc(b.batch_id)}">查看</button></td>
+    </tr>`).join("") || '<tr><td colspan="7" class="muted">暂无批次</td></tr>';
+    $("#tBody").querySelectorAll("button[data-bid]").forEach(btn => {
+      btn.onclick = () => openDetail(btn.dataset.bid);
+    });
+  } catch (e) { msg("批次列表加载失败：" + e.message, "err"); }
+}
+
+async function openDetail(bid) {
+  try {
+    const d = await api("/api/admin/rules/imports/" + encodeURIComponent(bid));
+    current = d;
+    $("#detailCard").style.display = "";
+    $("#dTitle").textContent = `${d.batch_id} · ${d.doc_name} · ${d.status_text[d.status] || d.status}`;
+    $("#btnConfirm").hidden = d.status !== "needs_review" || Boolean(d.error);
+    $("#btnReparse").hidden = !["uploaded", "parsed", "needs_review", "ready"].includes(d.status);
+    $("#btnPublish").disabled = d.status !== "ready";
+    $("#btnSchedule").disabled = d.status !== "ready";
+    const c = d.counts;
+    let html = "";
+    if (c.del > 0) {
+      html += `<div class="warn">该批次包含 <b>${c.del}</b> 条<b>下线</b>操作：发布后这些条款将不再出现在
+        当前规则列表、统计与检索中（历史仍可追溯）。请确认这是预期行为。</div>`;
+    }
+    if (d.needs_review) html += `<div class="warn">${d.error
+      ? "存在解析错误，请修正原文件后重新上传。"
+      : "请核对条款提示和下线内容，确认复核后即可发布。"}</div>`;
+    if (d.error) html += `<div class="err">${esc(d.error)}</div>`;
+    if (d.gate_detail) html += `<div class="muted">门禁：${esc(d.gate_detail)}</div>`;
+    html += `<p class="muted">来源：${esc(d.source_url)} ｜ 生效：${esc(d.effective_from) || "-"}
+      ｜ 模式：${esc(d.import_mode)} ｜ 哈希：${esc((d.file_hash || "").slice(0, 16))}…
+      ｜ 大小：${d.file_size} B ｜ 版本：${esc(d.rule_version_before)}→${esc(d.rule_version_after)}</p>`;
+    html += `<table><thead><tr><th>条款</th><th>动作</th><th>内容</th><th>提示</th></tr></thead><tbody>` +
+      (d.clauses || []).map(cl => {
+        const cls = cl.action === "add" ? "add" : (cl.action === "del" ? "del" : "mod");
+        const label = {add:"新增", mod:"修改", del:"下线", same:"无变化"}[cl.action] || cl.action;
+        return `<tr><td>${esc(cl.clause_no)}</td><td class="${cls}">${label}</td>
+          <td><pre>${esc(cl.content || "")}</pre></td>
+          <td class="muted">${esc(cl.warn)}${cl.risk_level ? "｜" + esc(cl.risk_level) : ""}</td></tr>`;
+      }).join("") + "</tbody></table>";
+    $("#dBox").innerHTML = html;
+    msg("");
+  } catch (e) { msg("批次详情加载失败：" + e.message, "err"); }
+}
+
+async function doPublish(schedule) {
+  if (!current) return;
+  const bid = current.batch_id;
+  try {
+    const url = "/api/admin/rules/imports/" + encodeURIComponent(bid) + "/publish" +
+      (schedule ? "?at=" + encodeURIComponent(schedule) : "");
+    const d = await api(url, {method: "POST"});
+    if (d.idempotent) msg("该批次已发布，重复请求未产生新版本。", "warn");
+    else if (d.noop) msg("内容无变化，未产生新版本。", "warn");
+    else if (d.status === "scheduled") msg("已预约，将在 " + esc(d.scheduled_at) + " 生效。");
+    else msg(`发布成功，规则版本 ${esc(d.rule_version)}。`);
+    $("#ver").textContent = "当前规则版本：" + (d.rule_version || "");
+    await refresh(); await openDetail(bid);
+  } catch (e) { msg("发布失败：" + e.message, "err"); }
+}
+
+$("#btnUpload").onclick = async () => {
+  const f = $("#fFile").files[0];
+  if (!f) { msg("请选择文件", "err"); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("doc_name", $("#fName").value.trim() || f.name.replace(/\.[^.]+$/, ""));
+  fd.append("source_url", $("#fUrl").value.trim());
+  fd.append("doc_type", $("#fType").value);
+  fd.append("platform", $("#fPlatform").value.trim());
+  fd.append("effective_from", $("#fEff").value.trim());
+  fd.append("update_note", $("#fNote").value.trim());
+  fd.append("import_mode", $("#fMode").value);
+  fd.append("target_doc_id", $("#fTarget").value.trim());
+  $("#btnUpload").disabled = true;
+  $("#upHint").textContent = "上传中…";
+  try {
+    const b = await api("/api/admin/rules/imports", {method: "POST", body: fd});
+    $("#upHint").textContent = "已上传 " + b.batch_id + "，开始解析…";
+    const p = await api("/api/admin/rules/imports/" + encodeURIComponent(b.batch_id) + "/parse",
+                        {method: "POST"});
+    msg(`解析完成：新增 ${p.counts.add} / 修改 ${p.counts.mod} / 下线 ${p.counts.del} / 无变化 ${p.counts.same}`);
+    $("#upHint").textContent = "";
+    await refresh(); await openDetail(b.batch_id);
+  } catch (e) {
+    msg("上传或解析失败：" + e.message, "err");
+    $("#upHint").textContent = "";
+  } finally { $("#btnUpload").disabled = false; }
+};
+$("#btnRefresh").onclick = refresh;
+async function updatePreview(action, message) {
+  if (!current) return;
+  const bid = current.batch_id;
+  try {
+    await api("/api/admin/rules/imports/" + encodeURIComponent(bid) + "/" + action,
+              {method: "POST"});
+    await refresh(); await openDetail(bid);
+    msg(message);
+  } catch (e) { msg(e.message, "err"); }
+}
+$("#btnConfirm").onclick = () => updatePreview("confirm", "已确认复核，可以发布。");
+$("#btnReparse").onclick = () => updatePreview("parse", "已按当前规则库重新生成预览。");
+$("#btnPublish").onclick = () => doPublish("");
+$("#btnSchedule").onclick = () => {
+  const at = $("#fSchedule").value.trim();
+  if (!at) { msg("请填写预约生效时间", "err"); return; }
+  doPublish(at);
+};
+$("#btnRollback").onclick = async () => {
+  if (!current) return;
+  try {
+    const d = await api("/api/admin/rules/imports/" + encodeURIComponent(current.batch_id) +
+                        "/rollback", {method: "POST"});
+    msg("已回滚，规则版本 " + esc(d.rule_version));
+    await refresh(); await openDetail(current.batch_id);
+  } catch (e) { msg("回滚失败：" + e.message, "err"); }
+};
+$("#btnCancel").onclick = async () => {
+  if (!current) return;
+  try {
+    await api("/api/admin/rules/imports/" + encodeURIComponent(current.batch_id) +
+              "/cancel", {method: "POST"});
+    msg("批次已取消。");
+    await refresh(); await openDetail(current.batch_id);
+  } catch (e) { msg("取消失败：" + e.message, "err"); }
+};
+
+api("/api/rules/stats").then(s => { $("#ver").textContent = "active 条款：" + s.clauses; })
+  .catch(() => {});
+refresh();
+</script>
+</body>
+</html>

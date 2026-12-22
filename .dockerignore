@@ -34,3 +34,9 @@ data/*.db-journal
 .tmp/
 dist/
 reports/shots/
+
+.venv/
+.wheelhouse/
+.showcase.env
+
+.fm_state/

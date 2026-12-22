@@ -21,6 +21,7 @@ import os
 import secrets
 import time
 from pathlib import Path
+import re
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -28,7 +29,7 @@ from fastapi import Depends, HTTPException, Request
 import common
 
 ROOT = Path(__file__).resolve().parent.parent
-COOKIE_NAME = "rr_token"
+COOKIE_NAME = os.getenv("FM_COOKIE", "rr_token")
 ALG = "HS256"
 TTL_HOURS = int(os.getenv("JWT_TTL_HOURS", "168"))     # 7 天
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "0") == "1"  # 上线 https 时置 1
@@ -113,7 +114,7 @@ def current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="未登录")
 
     payload = decode_token(token)
-    if not payload:
+    if not payload or not re.fullmatch(r"[1-9][0-9]{0,17}",str(payload.get("sub",""))):
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
 
     u = _fetch_user(int(payload["sub"]))

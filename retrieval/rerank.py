@@ -43,6 +43,7 @@ class Reranker:
         self._failed = False
         self.last_ms = 0.0
         self.calls = 0
+        self.probed = False
 
     @property
     def model(self):
@@ -52,7 +53,7 @@ class Reranker:
                 # 踩过的坑：这里原先把 OMP_NUM_THREADS 设成 4，12 条候选要跑 12~19 秒。
                 # 本机 6 物理核 / 12 逻辑核，放到 12 线程 + batch 前向后 6 条约 2 秒。
                 # CPU 推理的耗时几乎全在"线程没吃满"，不是模型不行。
-                torch.set_num_threads(os.cpu_count() or 4)
+                torch.set_num_threads(min(6, os.cpu_count() or 4))
                 os.environ["TOKENIZERS_PARALLELISM"] = "false"
                 from FlagEmbedding import FlagReranker
                 if not Path(self.model_path).exists():
@@ -91,9 +92,12 @@ class Reranker:
                          f"{(d.get('content') or '')[:self.content_chars]}"]
                  for d, _ in pool_docs]
         scores = m.compute_score(pairs, max_length=self.max_length,
-                                 batch_size=min(len(pairs), 10), normalize=True)
+                                 batch_size=10, normalize=True)
         if isinstance(scores, (float, int)):
             scores = [scores]
+        import math
+        if len(scores) != len(pool_docs) or not all(math.isfinite(float(x)) for x in scores):
+            raise ValueError("精排结果长度或分数异常")
         self.last_ms = round((time.time() - t0) * 1000, 1)
         self.calls += 1
 
@@ -112,7 +116,7 @@ class Reranker:
         return out
 
     def stats(self) -> dict:
-        return {"enabled": bool(self.enabled and not self._failed),
+        return {"configured": self.enabled, "enabled": bool(self.enabled and self.probed and not self._failed),
                 "model": Path(self.model_path).name,
                 "loaded": self._model is not None,
                 "calls": self.calls, "last_ms": self.last_ms}

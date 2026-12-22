@@ -68,7 +68,7 @@ class Runtime:
     def ready(self) -> bool:
         return self.index is not None
 
-    def low_conf_threshold(self) -> float:
+    def low_conf_threshold(self, debug=None) -> float:
         """开精排时分数是 0~1 概率，没开是 RRF 的 1/(k+rank) 量级。
         阈值必须跟着通道口径走，一套阈值打两种链路必然失效。
 
@@ -78,9 +78,10 @@ class Runtime:
         系统看起来很谨慎，实际是阈值口径错了。阈值必须按实际活着的通道数取。
         """
         r = self.reranker
-        if r is not None and getattr(r, "enabled", False) and not getattr(r, "_failed", False):
+        debug = self.index.last_debug if debug is None else debug
+        if debug.get("reranked", bool(r and r.stats().get("enabled"))):
             return 0.30
-        ch = getattr(self.index, "last_debug", {}).get("channels") or {}
+        ch = debug.get("channels") or {}
         live = sum(1 for v in ch.values() if v) if ch else 2
         return 0.02 if live >= 2 else 0.010
 
@@ -91,6 +92,8 @@ class Runtime:
             "rerank": self.reranker.stats() if self.reranker else {"enabled": False},
             "llm": self.llm.stats() if self.llm else {"available": False},
             "rule_version": self.rule_version,
+            "errors": {"vector": getattr(self.index, "vector_failures",0),
+                       "rerank": getattr(self.index, "rank_failures",0)},
         }
 
 
@@ -109,7 +112,7 @@ def init(docs, index, vindex, reranker, llm=None) -> None:
 
 
 def answer(query: str, scene: str | None = None,
-           history: list[dict] | None = None) -> dict:
+           history: list[dict] | None = None, *, order=None) -> dict:
     """执行一次完整问答，不落库、不管会话——那是视图层的事。
 
     history: 最近几轮 [{"role": "user"/"assistant", "content": ...}]，
@@ -123,7 +126,6 @@ def answer(query: str, scene: str | None = None,
         raise ValueError("问题不能为空")
 
     parsed = nlp_router.detect(q)
-    order = common.find_order(q)
     level, reason = nlp_router.risk(q, order)
 
     # 多轮指代消解：追问句用上一轮用户问题补全检索上下文。
@@ -131,15 +133,17 @@ def answer(query: str, scene: str | None = None,
     search_q = _resolve_query(q, history)
 
     # L3 也召回条款原文，只是不给结论：用户要看到"凭什么转人工"，不是一片空白
-    hits = RT.index.search(search_q, top_k=5, scene=scene or parsed["scene"])
+    index = RT.index
+    hits = index.search(search_q, top_k=5, scene=scene or parsed["scene"])
     clauses = [{**d, "score": s} for d, s in hits]
 
-    thr = RT.low_conf_threshold()
+    debug = index.last_debug
+    thr = RT.low_conf_threshold(debug)
     low_conf = bool(clauses) and clauses[0]["score"] < thr
 
     # 单通道 BM25 的 RRF 分数触达不到上面那个阈值（见 NO_BASIS_COVERAGE 注释），
     # 用查询词覆盖率补一条"无依据"判据。只在覆盖率可用时生效（BM25 通道总是可用）。
-    cov = (RT.index.last_debug or {}).get("bm25_coverage")
+    cov = debug.get("bm25_coverage")
     if cov is not None and cov < NO_BASIS_COVERAGE:
         low_conf = True
 
@@ -159,8 +163,8 @@ def answer(query: str, scene: str | None = None,
             "source_url": c.get("source_url"), "score": c["score"],
         } for c in clauses],
         "trace": {
-            "channels": RT.index.last_debug.get("channels", {}),
-            "rerank_ms": RT.reranker.last_ms if RT.reranker else 0,
+            "channels": debug.get("channels", {}),
+            "rerank_ms": debug.get("rerank_ms",0), "reranked": debug.get("reranked",False),
             "low_conf_threshold": thr,
             "vector_backend": RT.vindex.stats().get("backend") if RT.vindex else None,
             "generator": res.get("generator"),

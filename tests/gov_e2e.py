@@ -106,6 +106,8 @@ def run() -> None:
     m = login("fengxia")           # 商家（店铺 1）
     m2 = login("xumeng")           # 另一商家（店铺 2），用于越权测试
     ops = login("ops")             # 平台运营
+    # 1B 起 /api/gov/disputes 只允许 buyer 创建：纠纷的发起方改为真实买家
+    buyer = login("lichen")
     anon = httpx.Client(base_url=BASE, timeout=10, trust_env=False)
 
     print("\n[1] 鉴权与权限边界")
@@ -134,7 +136,7 @@ def run() -> None:
         "evidence": [{"k": "商品实拍", "v": "底座有注塑合模线"},
                      {"k": "商品详情截图", "v": "详情页标注实木"}],
     }
-    d1 = m.post("/api/gov/disputes", json=body).json()
+    d1 = buyer.post("/api/gov/disputes", json=body).json()
     check("提交即受理并返回单号", bool(d1.get("dispute_no")), str(d1.get("dispute_no")))
     check("AI 判定为商家责任", d1["liability"] == "merchant", d1["liability"])
     check("材料齐全 → 自动裁决", d1["status"] == "resolved",
@@ -151,7 +153,9 @@ def run() -> None:
           f"本次 {(d1.get('penalty') or {}).get('points')} / 累计 "
           f"{(d1.get('penalty') or {}).get('shop_points')}")
 
-    det = m.get(f"/api/gov/disputes/{d1['id']}").json()
+    # 纠纷由买家发起、被投诉方是店铺 2：店铺 1 的商家看不到是正确隔离，
+    # 这里用平台视角取详情（平台可看全平台业务数据）。
+    det = ops.get(f"/api/gov/disputes/{d1['id']}").json()
     check("详情含 AI 说理与逐条推理",
           len(det["analysis"]["steps"]) >= 2 and len(det["dispute"]["ai_reasoning"]) > 30)
     check("详情含置信度构成（可解释）", len(det["analysis"]["conf_steps"]) >= 2,
@@ -160,7 +164,7 @@ def run() -> None:
           f"信用 {det['credit']['credit_score']} 分 {det['credit']['points_year']}")
 
     print("\n[3] 证据不足 → 必须转人工")
-    d2 = m.post("/api/gov/disputes", json={
+    d2 = buyer.post("/api/gov/disputes", json={
         "shop_id": 2, "dtype": "quality",
         "title": "【验收】杯子有裂痕（未上传凭证）",
         "claim": "收到就裂了", "claim_amount": 59.0, "evidence": [],
@@ -169,12 +173,12 @@ def run() -> None:
     check("转人工原因标记为证据不足", d2["gate"] == "evidence", d2["gate"])
     check("置信度被压到 0.45 以下", d2["confidence"] <= 0.45, str(d2["confidence"]))
     check("给出缺失材料清单", "商品实拍" in (d2["missing"] or []), str(d2["missing"]))
-    det2 = m.get(f"/api/gov/disputes/{d2['id']}").json()
+    det2 = ops.get(f"/api/gov/disputes/{d2['id']}").json()
     check("待仲裁案件有 SLA 时限", bool(det2["dispute"]["sla_due"]),
           det2["dispute"]["sla_due"])
 
     print("\n[4] 严重违规一律人工（不给 AI 直接清退的权力）")
-    d3 = m.post("/api/gov/disputes", json={
+    d3 = buyer.post("/api/gov/disputes", json={
         "shop_id": 2, "dtype": "counterfeit",
         "title": "【验收】疑似假冒品牌耳机",
         "claim": "无防伪码，音质异常", "claim_amount": 899.0,
@@ -344,8 +348,8 @@ def run() -> None:
     check("无期限的清退不受到期影响", True)
 
     print("\n[9] 数据隔离")
-    # 造一条与自己无关的纠纷：平台账号作为买家投诉店铺 1，店铺 2 的商家不该看见
-    d4 = ops.post("/api/gov/disputes", json={
+    # 造一条与自己无关的纠纷：买家投诉店铺 1，店铺 2 的商家不该看见
+    d4 = buyer.post("/api/gov/disputes", json={
         "shop_id": 1, "dtype": "shipping",
         "title": "【验收】发货超时（隔离测试用）",
         "claim": "下单 5 天未发货", "claim_amount": 99.0,

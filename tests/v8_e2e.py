@@ -198,10 +198,15 @@ def run() -> None:
     check("订单选择器带运单号", bool(_shipped) and all(o["tracking_no"] for o in _shipped),
           f"{len(_shipped)}/{len(orders)} 已发货单带运单")
 
-    # 必须挑一笔已发货的订单：待付款/待发货单本来就没有承运商和运单号，
-    # 拿它去验「物流轨迹」等于拿空数据断言，订单列表一变就假红。
-    _pick = (_shipped or orders)[0]
-    d = ops.post("/api/gov/disputes", json={
+    # 必须挑一笔「属于当前买家」的已发货订单：
+    #   · 待付款/待发货单没有承运商和运单号，拿它验物流轨迹等于拿空数据断言；
+    #   · 1B 起创建纠纷要校验订单归属，所以从「我的订单」里挑，不能从平台列表里挑
+    #     （平台列表含他人与 NULL 买家的单，取到就会 404）。
+    _mine = buyer.get("/api/orders/mine").json().get("items", [])
+    _own_shipped = [o for o in _mine
+                    if o.get("shop_name") == "霞光家居旗舰店" and o.get("status") in _ship]
+    _pick = (_own_shipped or _shipped or orders)[0]
+    d = buyer.post("/api/gov/disputes", json={
         "shop_id": 1, "dtype": "quality", "title": "【验收】商品明细核对",
         "claim": "收到的边几有裂痕", "claim_amount": 128.0,
         "order_no": _pick["order_no"],
@@ -242,12 +247,14 @@ def run() -> None:
     common.insert(
         """INSERT INTO t_order (order_no, shop_name, category, amount, status, paid_at,
                shipped_at, received_at, item_title, sku, qty, unit_price, carrier,
-               tracking_no, picked_at, remarks)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s,%s,%s,NULL,%s)""",
+               tracking_no, picked_at, remarks, buyer_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s,%s,%s,NULL,%s,5)""",
         (fake_no, "霞光家居旗舰店", "家居", 99.0, "已发货", back(96), back(60),
          "实木置物架", "胡桃色 / 三层", 1, 99.0, "圆通速递", "YT0000000001", "验收用假发货订单"))
 
-    d2 = ops.post("/api/gov/disputes", json={
+    # 买家身份创建纠纷（1B 起 /api/gov/disputes 只允许 buyer）：
+    # 上面的夹具订单已挂到 lichen（user id = 5），与调用方一致。
+    d2 = buyer.post("/api/gov/disputes", json={
         "shop_id": 1, "dtype": "shipping", "title": "【验收】点了发货但物流不动",
         "claim": "下单四天，物流一直没有揽收记录", "claim_amount": 99.0,
         "order_no": fake_no, "evidence": [{"k": "订单截图", "v": fake_no}]}).json()
@@ -268,12 +275,12 @@ def run() -> None:
     common.insert(
         """INSERT INTO t_order (order_no, shop_name, category, amount, status, paid_at,
                shipped_at, received_at, item_title, sku, qty, unit_price, carrier,
-               tracking_no, picked_at, remarks)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               tracking_no, picked_at, remarks, buyer_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,5)""",
         (mis_no, "霞光家居旗舰店", "家居", 180.0, "已完成", back(200), back(190), back(150),
          "棉麻抱枕", "45×45cm / 两只装", 2, 100.0, "顺丰速运", "SF0000000002",
          back(186), "验收用金额不一致订单"))
-    d3 = ops.post("/api/gov/disputes", json={
+    d3 = buyer.post("/api/gov/disputes", json={
         "shop_id": 1, "dtype": "other", "title": "【验收】部分退款核算",
         "claim": "两只抱枕退一只", "claim_amount": 100.0, "order_no": mis_no,
         "evidence": [{"k": "聊天记录", "v": "协商退一只"}]}).json()
@@ -291,8 +298,8 @@ def run() -> None:
     common.insert(
         """INSERT INTO t_order (order_no, shop_name, category, amount, status, paid_at,
                shipped_at, received_at, item_title, sku, qty, unit_price, carrier,
-               tracking_no, picked_at, remarks)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               tracking_no, picked_at, remarks, buyer_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,5)""",
         (multi_no, "霞光家居旗舰店", "家居", 300.0, "售后中", back(200), back(190), back(150),
          "实木边几", "胡桃色 / 40×40cm", 1, 255.0, "顺丰速运", "SF0000000003",
          back(186), "验收用多商品订单"))
@@ -305,7 +312,7 @@ def run() -> None:
         "refund_qty, refund_amount) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
         (multi_no, 2, "防滑脚垫", "深棕 / 40mm", 4, 11.25, 1, 11.25))
 
-    d4 = ops.post("/api/gov/disputes", json={
+    d4 = buyer.post("/api/gov/disputes", json={
         "shop_id": 1, "dtype": "aftersale", "title": "【验收】只退其中一件",
         "claim": "脚垫只退一只", "claim_amount": 11.25, "order_no": multi_no,
         "evidence": [{"k": "聊天记录", "v": "协商退一只脚垫"}]}).json()

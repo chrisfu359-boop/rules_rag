@@ -95,5 +95,5 @@ async function call(ctx, p, opt) {
   }
 
   console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
-  process.exit(fails === 0 ? 0 : 1);
+  process.exitCode = fails === 0 ? 0 : 1;
 })();

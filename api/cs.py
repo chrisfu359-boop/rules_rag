@@ -40,6 +40,8 @@ def _scope(user: dict) -> int | None:
     """
     role = user["role"]
     if role == "merchant":
+        if not user.get("shop_id"):
+            raise HTTPException(403,"请先绑定店铺")
         return user["shop_id"]
     if role in sec.AGENT_ROLES:
         return None
@@ -162,6 +164,11 @@ def say(sid: str, body: SayIn, user: dict = Depends(sec.current_user)):
 @router.get("/sessions/{sid}")
 def get_session(sid: str, user: dict = Depends(sec.current_user)):
     s = _own(sid, user)
+    # 管理员跨业务读取完整聊天正文属于敏感操作：审计先于取正文，留痕失败就不返回。
+    if user.get("role") == "admin":
+        if not schema.audit_strict(user["id"], "read_cs_session", f"session:{sid}",
+                                   detail="role=admin"):
+            raise HTTPException(503, "审计写入失败，已拒绝返回会话内容")
     rows = common.fetch_all(
         "SELECT * FROM t_cs_message WHERE session_id=%s ORDER BY id ASC LIMIT 400", (sid,))
     dis = cs.dispute_of(sid)
@@ -617,14 +624,51 @@ class ProbeIn(BaseModel):
 #   * 运营/管理员：可以维护三个域，也可以把买家域条目的归属指定到某家店。
 #   * 买家：没有任何写权限。以前默认落到 {"buyer"}，等于谁都能往店铺话术里塞一条
 #           「本店支持无条件退换」，这不是知识管理，是给自己开后门。
-def _write_ctx(user: dict) -> tuple[set[str], int | None, bool]:
-    """返回 (可写知识域, 强制的店铺归属, 是否可指定店铺归属)。"""
+def _write_ctx(user: dict, *, strict: bool = False) -> tuple[set[str], int | None, bool]:
+    """返回 (可写知识域, 强制的店铺归属, 是否可指定店铺归属)。
+
+    strict=True 供**写入口**使用：商家必须先绑定真实存在的店铺，
+      · 未绑定      → 403（否则会落一条 shop_id=NULL 的平台通用待审条目，
+                     等于商家绕过平台，往全平台买家话术里塞内容）
+      · 绑定不存在  → 404
+    读入口不能 strict：未绑定商家仍然要能浏览平台通用话术。
+    """
     role = user["role"]
     if role == "merchant":
-        return {"buyer"}, user["shop_id"], False
+        sid = user.get("shop_id")
+        if strict:
+            if not sid:
+                raise HTTPException(403, "当前账号未绑定店铺，无法维护知识库")
+            if not common.fetch_all("SELECT 1 AS x FROM t_shop WHERE id=%s", (int(sid),)):
+                raise HTTPException(404, "店铺不存在")
+        return {"buyer"}, sid, False
     if role in ("ops", "admin"):
         return set(faq.AUDIENCES), None, True
     return set(), None, False
+
+
+def _read_ctx(user: dict, audience: str, shop_id: int | None) -> tuple[str, int | None]:
+    """返回 (可读知识域, 生效店铺)。列表 / 搜索 / 调试 / 分类**必须共用这一处**。
+
+    · 买家、商家只读买家域：以前 faq_probe 直接用请求里的 audience，
+      买家传 audience=ops 就能把运营域知识条目的答案读出来。
+    · 商家强制本店：传别家 shop_id 不生效。
+    · 买家可以指定"我买过的那家店"，但店必须真实存在（否则 404）。
+    · 运营/管理员保持平台业务管理所需的读取范围。
+    """
+    role = user["role"]
+    aud = audience if audience in faq.AUDIENCES else "buyer"
+    if role in ("buyer", "merchant"):
+        aud = "buyer"
+    if role in ("ops", "admin"):
+        return aud, shop_id
+    if role == "merchant":
+        return aud, user.get("shop_id")
+    if shop_id is None:
+        return aud, None
+    if not common.fetch_all("SELECT 1 AS x FROM t_shop WHERE id=%s", (int(shop_id),)):
+        raise HTTPException(404, "店铺不存在")
+    return aud, int(shop_id)
 
 
 def _shop_name_map() -> dict[int, str]:
@@ -670,14 +714,23 @@ def faq_list(q: str = "", category: str = "", audience: str = "buyer",
     每条都带 editable，前端据此决定给不给"编辑"按钮——让用户点出一个 403
     是最差的知识库交互。
     """
-    aud = audience if audience in faq.AUDIENCES else "buyer"
     allowed, force, can_pick = _write_ctx(user)
     role = user["role"]
-    if role in ("merchant", "buyer"):
-        aud = "buyer"
-    eff_shop = force if not can_pick else shop_id
+    # 列表 / 搜索 / 调试 / 分类共用同一套「知识域 + 店铺」授权规则
+    aud, eff_shop = _read_ctx(user, audience, shop_id)
 
     where, args = ["audience=%s"], [aud]
+    # 状态可见性：非管理角色只看**已生效**条目（平台待审/已驳回/已下架一律不可见）。
+    # 商家额外能看「本店 + pending」——否则刚提交、还在待审的条目在列表里凭空消失，
+    # 审核前连自查都做不到。注意：这只放开自己店的待审，别家的、平台基线的都不放开。
+    if role in ("ops", "admin"):
+        pass
+    elif force is not None:
+        where.append("(status='enabled' OR (status='pending' AND shop_id=%s))")
+        args.append(int(force))
+    else:
+        where.append("status='enabled'")
+
     if scope == "global":
         where.append("shop_id IS NULL")
     elif scope == "own":
@@ -723,10 +776,17 @@ def faq_list(q: str = "", category: str = "", audience: str = "buyer",
            else "AND shop_id IS NULL ")
         + "GROUP BY category",
         tuple([aud] + ([int(eff_shop)] if eff_shop is not None else [])))
-    sizes = {r["audience"]: r["n"] for r in common.fetch_all(
-        "SELECT audience, COUNT(*) AS n FROM t_faq WHERE status='enabled' GROUP BY audience")}
+    # 各知识域条目数：非管理角色只给自己的域，不顺手把其它域的规模报出去
+    if role in ("ops", "admin"):
+        sizes = {r["audience"]: r["n"] for r in common.fetch_all(
+            "SELECT audience, COUNT(*) AS n FROM t_faq WHERE status='enabled' GROUP BY audience")}
+    else:
+        n_buyer = common.fetch_all(
+            "SELECT COUNT(*) AS n FROM t_faq WHERE status='enabled' AND audience=%s",
+            (aud,))[0]["n"]
+        sizes = {aud: n_buyer}
     return {"items": items, "audience": aud, "sizes": sizes,
-            "shop_id": eff_shop, "can_pick_shop": can_pick,
+            "shop_id": eff_shop, "can_pick_shop": can_pick or role == "buyer",
             "shops": [{"id": i, "name": n} for i, n in sorted(names.items())],
             "categories": [{"name": c["category"], "n": c["n"]} for c in cats],
             "threshold": faq.THRESHOLD, "version": faq.version()}
@@ -736,7 +796,7 @@ def faq_list(q: str = "", category: str = "", audience: str = "buyer",
 def faq_create(body: FaqIn, user: dict = Depends(sec.current_user)):
     if not body.question.strip() or not body.answer.strip():
         raise HTTPException(400, "问法和答案都不能为空")
-    allowed, force, can_pick = _write_ctx(user)
+    allowed, force, can_pick = _write_ctx(user, strict=True)
     if not allowed:
         raise HTTPException(403, "该角色没有知识库维护权限")
     aud = body.audience if body.audience in faq.AUDIENCES else "buyer"
@@ -757,16 +817,25 @@ def faq_create(body: FaqIn, user: dict = Depends(sec.current_user)):
     # 商家建本店口径则先 pending，等平台过审。否则「新建条目」就成了
     # 商家绕过沉淀审核、往全店话术里塞内容的另一条后门。
     status = "enabled" if user["role"] in ("ops", "admin") else "pending"
-    fid = common.insert(
-        """INSERT INTO t_faq (question, answer, category, audience, shop_id, cat_scope,
-               keywords, aliases, priority, status, hit_count, source, created_by,
-               created_at, updated_at)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,'manual',%s,%s,%s)""",
-        (body.question.strip()[:250], body.answer.strip(), (body.category or "通用")[:30],
-         aud, shop, cat_scope, (body.keywords or "")[:250], (body.aliases or "")[:490],
-         body.priority or 0, status, user["id"], ts, ts))
+    # 业务写入 + 成功审计同一事务：审计写不进去就整笔回滚，不会留下"无痕条目"
+    try:
+        with common.tx() as t:
+            fid = t.insert(
+                """INSERT INTO t_faq (question, answer, category, audience, shop_id, cat_scope,
+                       keywords, aliases, priority, status, hit_count, source, created_by,
+                       created_at, updated_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,'manual',%s,%s,%s)""",
+                (body.question.strip()[:250], body.answer.strip(), (body.category or "通用")[:30],
+                 aud, shop, cat_scope, (body.keywords or "")[:250], (body.aliases or "")[:490],
+                 body.priority or 0, status, user["id"], ts, ts))
+            # 审计只记归属与结果，不记问法/答案正文（业务内容不进审计表）
+            schema.audit_tx(t, user["id"], "faq_create", f"faq:{fid}",
+                            detail=f"audience={aud} shop={shop} "
+                                   f"cat_scope={cat_scope or '-'} status={status}")
+    except Exception:
+        raise HTTPException(503, "知识条目创建失败，整笔已回滚（业务写入或审计写入出错）")
     if status == "enabled":
-        faq.reload()
+        faq.reload()          # 提交之后才刷新索引，避免发布未提交数据
     return {"ok": True, "id": fid, "audience": aud, "shop_id": shop,
             "cat_scope": cat_scope, "status": status, "version": faq.version()}
 
@@ -777,7 +846,7 @@ def faq_update(fid: int, body: FaqPatch, user: dict = Depends(sec.current_user))
     if not rows:
         raise HTTPException(404, "知识条目不存在")
     cur = rows[0]
-    allowed, force, can_pick = _write_ctx(user)
+    allowed, force, can_pick = _write_ctx(user, strict=True)
     if not _can_touch(cur, allowed, force, can_pick):
         if (cur.get("audience") or "buyer") not in allowed:
             raise HTTPException(403, "当前角色不能维护该知识域")
@@ -844,8 +913,16 @@ def faq_update(fid: int, body: FaqPatch, user: dict = Depends(sec.current_user))
         return {"ok": True, "changed": 0}
     sets.append("updated_at=%s")
     args += [schema.now(), fid]
-    common.execute(f"UPDATE t_faq SET {', '.join(sets)} WHERE id=%s", tuple(args))
-    faq.reload()          # 改完必须重建索引 + 提版本号，否则旧答案会继续被缓存命中
+    changed_fields = [s.split("=")[0] for s in sets if s.split("=")[0] != "updated_at"]
+    # 业务写入 + 成功审计同一事务
+    try:
+        with common.tx() as t:
+            t.execute(f"UPDATE t_faq SET {', '.join(sets)} WHERE id=%s", tuple(args))
+            schema.audit_tx(t, user["id"], "faq_update", f"faq:{fid}",
+                            detail=f"changed={','.join(changed_fields)}")
+    except Exception:
+        raise HTTPException(503, "知识条目更新失败，整笔已回滚（业务写入或审计写入出错）")
+    faq.reload()          # 提交之后再重建索引，否则旧答案会继续被缓存命中
     return {"ok": True, "changed": len(sets) - 1, "version": faq.version()}
 
 
@@ -856,11 +933,18 @@ def faq_delete(fid: int, user: dict = Depends(sec.require("admin", "ops", "merch
     rows = common.fetch_all("SELECT id, audience, shop_id FROM t_faq WHERE id=%s", (fid,))
     if not rows:
         raise HTTPException(404, "知识条目不存在")
-    allowed, force, can_pick = _write_ctx(user)
+    allowed, force, can_pick = _write_ctx(user, strict=True)
     if not _can_touch(rows[0], allowed, force, can_pick):
         raise HTTPException(403, "当前角色不能下架该条目（平台通用条目请联系平台运营）")
-    common.execute("UPDATE t_faq SET status='disabled', updated_at=%s WHERE id=%s",
-                   (schema.now(), fid))
+    try:
+        with common.tx() as t:
+            t.execute("UPDATE t_faq SET status='disabled', updated_at=%s WHERE id=%s",
+                      (schema.now(), fid))
+            schema.audit_tx(t, user["id"], "faq_disable", f"faq:{fid}",
+                            detail=f"audience={rows[0].get('audience')} "
+                                   f"shop={rows[0].get('shop_id')}")
+    except Exception:
+        raise HTTPException(503, "知识条目下架失败，整笔已回滚（业务写入或审计写入出错）")
     faq.reload()
     return {"ok": True, "version": faq.version()}
 
@@ -882,10 +966,20 @@ class ReviewIn(BaseModel):
 @router.post("/faq/{fid}/review")
 def faq_review(fid: int, body: ReviewIn, user: dict = Depends(sec.require("admin", "ops"))):
     """审核通过 / 驳回。通过才 reload 进检索；驳回转 rejected 保留可追溯。"""
+    # 审核结论属于知识库生命周期事件，必须留痕；note 不记（可能含业务判断原文）。
+    # 审核写入 + 审计同一事务；审计失败整笔回滚，不会出现"条目已生效但无审核记录"。
     try:
-        return cs.review_faq(fid, body.approve, user, body.note)
+        with common.tx() as t:
+            out = cs.review_faq(fid, body.approve, user, body.note, tx=t)
+            schema.audit_tx(t, user["id"], "faq_review", f"faq:{fid}",
+                            detail=f"approve={bool(body.approve)} status={out.get('status')}")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except Exception:
+        raise HTTPException(503, "审核失败，整笔已回滚（业务写入或审计写入出错）")
+    if body.approve:
+        faq.reload()          # 提交之后才把新条目放进检索
+    return out
 
 
 @router.post("/faq/probe")
@@ -898,10 +992,9 @@ def faq_probe(body: ProbeIn, user: dict = Depends(sec.current_user)):
     分店铺之后它更重要了：同一个问题在 A 店命中、B 店不命中是**正常**的，
     没有这个工具，运营只会以为知识库坏了。返回里带上命中的条目归属。
     """
-    aud = body.audience if body.audience in faq.AUDIENCES else "buyer"
-    _allowed, force, can_pick = _write_ctx(user)
-    # 商家/买家只能调试自己店（买家为平台通用）；运营可以指定任意店
-    shop = body.shop_id if can_pick else force
+    # 与列表/搜索/分类同一套规则：买家/商家传 audience=ops 也只会拿到 buyer 域，
+    # 传别家 shop_id 也不会生效。
+    aud, shop = _read_ctx(user, body.audience or "buyer", body.shop_id)
     if aud != "buyer":
         shop = None
     nq = faq.norm(body.query)
@@ -933,12 +1026,27 @@ def metrics(user: dict = Depends(sec.current_user)):
 
 
 @router.get("/categories")
-def categories(audience: str = "buyer", user: dict = Depends(sec.current_user)):
-    aud = audience if audience in faq.AUDIENCES else "buyer"
+def categories(audience: str = "buyer", shop_id: int | None = None,
+               user: dict = Depends(sec.current_user)):
+    """分类计数：只统计当前身份**可见**的数据。
+
+    以前这里直接用请求里的 audience 对全表 GROUP BY，任何登录用户都能拿它
+    当"知识库规模探针"（传 audience=ops 就能看到运营域有多少条、有哪些类目）。
+    现在与列表/搜索/调试共用 `_read_ctx`，并把店铺范围一起收进来。
+    """
+    aud, shop = _read_ctx(user, audience, shop_id)
+    role = user["role"]
+    where, args = ["status='enabled'", "audience=%s"], [aud]
+    if role not in ("ops", "admin"):
+        if shop is not None:
+            where.append("(shop_id IS NULL OR shop_id=%s)")
+            args.append(int(shop))
+        else:
+            where.append("shop_id IS NULL")
     rows = common.fetch_all(
-        "SELECT category, COUNT(*) AS n FROM t_faq WHERE status='enabled' AND audience=%s "
-        "GROUP BY category ORDER BY n DESC", (aud,))
-    return {"items": rows}
+        f"SELECT category, COUNT(*) AS n FROM t_faq WHERE {' AND '.join(where)} "
+        "GROUP BY category ORDER BY n DESC", tuple(args))
+    return {"items": rows, "audience": aud, "shop_id": shop}
 
 
 # ---------------------------------------------------------------- 启动引导

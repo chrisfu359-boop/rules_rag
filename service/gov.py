@@ -394,7 +394,7 @@ def expire_due(limit: int = 500) -> dict:
     ids = [int(r["id"]) for r in rows]
     shops = sorted({int(r["shop_id"]) for r in rows})
     common.execute(
-        f"UPDATE t_penalty SET status='expired' WHERE id IN ({','.join(['%s'] * len(ids))})",
+        f"UPDATE t_penalty SET status='expired' WHERE status='active' AND id IN ({','.join(['%s'] * len(ids))})",
         tuple(ids))
     recovered = []
     before = {}
@@ -483,6 +483,29 @@ def punish(shop_id: int, dispute_id: int | None, points: float, clause_no: str,
             "node_label": (crossed[2] if crossed else ""), **state}
 
 
+def _serialized(table, key):
+    """操作按目标记录串行化，状态检查必须在锁内完成。"""
+    import functools
+    import inspect
+    def decorate(fn):
+        signature=inspect.signature(fn)
+        @functools.wraps(fn)
+        def wrapped(*args, **kwargs):
+            p=signature.bind(*args,**kwargs).arguments
+            row_table=table or ("t_penalty" if p["target_type"]=="penalty" else "t_dispute")
+            with common.governance_tx(row_table,p[key]) as t:
+                result=fn(*args,**kwargs)
+                actor=p.get("user") or {"id":p.get("by")}
+                if actor.get("id"):
+                    from api.schema import audit_tx
+                    audit_tx(t,actor["id"],"gov_"+fn.__name__,f"{row_table}:{p[key]}",
+                             detail="状态变更完成")
+                return result
+        return wrapped
+    return decorate
+
+
+@_serialized('t_penalty', 'penalty_id')
 def revoke_penalty(penalty_id: int, by: int | None, reason: str) -> dict:
     """撤销罚单。扣分不是删记录，是标记 revoked —— 罚过、撤过都得能查。
 
@@ -1236,6 +1259,95 @@ def polish(d: dict, a: dict) -> tuple[str, dict]:
 
 # ---------------------------------------------------------------- 纠纷主流程
 
+# 关联字段的规范化上限：超长直接拒绝，不做"截断后再查"这种危险动作
+ORDER_NO_MAX = 40
+SESSION_ID_MAX = 64
+
+
+class DisputeLinkError(ValueError):
+    """纠纷关联校验失败：资源不存在 / 不属于当前买家 / 关联不一致。
+
+    **继承 ValueError**：客服转介入口（`api/cs.py::escalate`）只捕获 ValueError，
+    不继承的话关联校验失败会冒到接口层变成 HTTP 500。
+    `/api/gov/disputes` 单独捕获本类并映射为 404；其余入口按普通 400 处理。
+    """
+
+
+def _norm_link(value: str | None, limit: int, label: str) -> str:
+    """关联编号的最小安全处理：去空格 → 空串视为未提供 → 超长直接拒绝。
+
+    超长属于**参数格式问题**（400），不是"资源不存在"（404），所以抛普通
+    ValueError，不要伪装成 DisputeLinkError。
+    """
+    s = (value or "").strip()
+    if not s:
+        return ""
+    if len(s) > limit:
+        raise ValueError(f"{label}格式不合法")
+    return s
+
+
+def _validate_dispute_link(buyer: dict, shop_id: int,
+                           order_no: str, session_id: str) -> dict:
+    """校验「店铺 / 订单 / 会话 / 当前买家」四者一致。
+
+    **必须在任何写库动作之前调用**（包括 shop_status 的自愈写、重复纠纷检查），
+    否则校验失败时也会留下副作用。
+
+    关键约束：正式纠纷必须有**真实、非空的买家 ID**。
+    绝不使用 `None == None` 来证明归属 —— 匿名会话与无主订单都不构成归属；
+    匿名访客应走客服工单或人工补绑流程。
+
+    角色校验不放在这里：`service/cs.py::escalate()` 是合法的转介入口，
+    它传入的是会话买家（不含 role 字段），且不在本批次允许修改范围。
+    角色由 API 层 `authz.require_buyer()` 负责。
+
+    返回店铺行（id, name），供调用方复用，避免重复查库。
+    """
+    # 0) 必须有真实买家主体
+    buyer_id = (buyer or {}).get("id")
+    if buyer_id is None:
+        raise DisputeLinkError("匿名会话不能直接创建正式纠纷，请走人工补绑流程")
+
+    # 1) 店铺必须真实存在 —— 必须先于 shop_status()（它会给 t_shop_credit 做自愈写）
+    shop_rows = common.fetch_all("SELECT id, name FROM t_shop WHERE id=%s", (shop_id,))
+    if not shop_rows:
+        raise DisputeLinkError("店铺不存在")
+    shop = shop_rows[0]
+    if shop_id == buyer.get("shop_id"):
+        raise ValueError("不能投诉自己经营的店铺")
+
+    # 2) 订单（可选）：存在 + 有真实买家 + 就是当前买家 + 属于请求的店铺
+    if order_no:
+        rows = common.fetch_all(
+            "SELECT order_no, buyer_id, shop_name FROM t_order WHERE order_no=%s",
+            (order_no,))
+        if not rows:
+            raise DisputeLinkError("订单不存在")
+        o = rows[0]
+        # 显式判空：buyer_id IS NULL 的单不属于任何人，不能靠"两边都是 None"蒙混
+        o_buyer = o.get("buyer_id")
+        if o_buyer is None or o_buyer != buyer_id:
+            raise DisputeLinkError("订单不存在")
+        if (o.get("shop_name") or "") != (shop.get("name") or ""):
+            raise DisputeLinkError("订单不属于该店铺")
+
+    # 3) 会话（可选）：存在 + 有真实买家 + 就是当前买家 + 属于请求的店铺
+    if session_id:
+        rows = common.fetch_all(
+            "SELECT id, buyer_id, shop_id FROM t_cs_session WHERE id=%s", (session_id,))
+        if not rows:
+            raise DisputeLinkError("会话不存在")
+        s = rows[0]
+        s_buyer = s.get("buyer_id")
+        if s_buyer is None or s_buyer != buyer_id:
+            raise DisputeLinkError("会话不存在")
+        if s.get("shop_id") != shop_id:
+            raise DisputeLinkError("会话不属于该店铺")
+
+    return shop
+
+
 def create(shop_id: int, dtype: str, title: str, claim: str, claim_amount: float,
            evidence: list[dict], buyer: dict, session_id: str | None = None,
            order_no: str = "", claim_type: str = "refund") -> dict:
@@ -1245,21 +1357,27 @@ def create(shop_id: int, dtype: str, title: str, claim: str, claim_amount: float
         raise ValueError("请填写纠纷标题")
     if not shop_id:
         raise ValueError("请选择被投诉的店铺")
-    if shop_id == buyer.get("shop_id"):
-        raise ValueError("不能投诉自己经营的店铺")
 
-    st = shop_status(shop_id)
-    if st == "closed":
-        raise ValueError("该店铺已被平台清退，无法发起新的纠纷")
+    # 关联一致性校验：必须在本函数任何写库动作之前完成（不含只读查询）
+    order_no = _norm_link(order_no, ORDER_NO_MAX, "订单号")
+    session_id = _norm_link(session_id, SESSION_ID_MAX, "会话编号")
+    _validate_dispute_link(buyer, shop_id, order_no, session_id)
 
     # 一个会话只能挂一张未关闭的纠纷单。会话页和投诉表单都能带 session_id 进来，
     # 没有这道闸，同一个人点两次就是两单，平台要判两遍，商家被扣两次分。
+    # 顺序：① 放在归属校验之后（否则会泄露"别人的会话有没有未关闭纠纷"）；
+    #       ② 放在 shop_status() 之前 —— 它可能 refresh_shop 写 t_shop_credit，
+    #          重复提交虽然最终失败，也不该改动店铺信用。
     if session_id:
         rows = common.fetch_all(
             "SELECT dispute_no FROM t_dispute WHERE session_id=%s "
             "AND status NOT IN ('closed') ORDER BY id DESC LIMIT 1", (session_id,))
         if rows:
             raise ValueError(f"该会话已提交过平台介入（{rows[0]['dispute_no']}），请勿重复提交")
+
+    st = shop_status(shop_id)
+    if st == "closed":
+        raise ValueError("该店铺已被平台清退，无法发起新的纠纷")
 
     a = analyze({"dtype": dtype, "title": title, "claim": claim,
                  "claim_amount": claim_amount, "evidence": json.dumps(evidence or []),
@@ -1269,62 +1387,73 @@ def create(shop_id: int, dtype: str, title: str, claim: str, claim_amount: float
     priority = 9 if a["severity"] == "critical" else (7 if a["amount"] > 500 else 5)
     ts = _now()
 
-    did = 0
-    for attempt in range(3):
-        try:
-            did = common.insert(
-                """INSERT INTO t_dispute (dispute_no, session_id, order_no, shop_id, buyer_id,
-                       buyer_name, dtype, title, claim, claim_type, claim_amount, evidence,
-                       status, stage, liability, ai_confidence, ai_remedy, ai_amount,
-                       ai_penalty, ai_points, ai_reasoning, ai_basis, priority, sla_due,
-                       created_at, updated_at)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (next_no(), session_id, (order_no or "")[:40], shop_id, buyer["id"],
-                 (buyer.get("display_name") or "买家")[:60], dtype, title[:200],
-                 (claim or "")[:2000], claim_type, claim_amount,
-                 json.dumps(evidence or [], ensure_ascii=False),
-                 status, "ai" if status == "resolved" else "human", a["liability"],
-                 a["confidence"], a["remedy"], a["amount"], "points" if a["points"] else "",
-                 a["points"], "",
-                 _basis_text(a)[:250], priority,
-                 _plus(hours=SLA_HOURS) if status == "pending_human" else None, ts, ts))
-            break
-        except Exception as e:
-            if attempt == 2:
-                raise
-            time.sleep(0.05)
+    # 模型调用放在事务外，避免等待模型时占用店铺行锁。
+    text, meta = polish({"dispute_no":"【新单编号】","title":title[:200],"claim":claim},a)
+    with common.governance_tx("t_shop",shop_id) as t:
+        if session_id and common.fetch_all(
+                "SELECT id FROM t_dispute WHERE session_id=%s AND status<>'closed' LIMIT 1",
+                (session_id,)):
+            raise ValueError("该会话已提交过平台介入，请勿重复提交")
+        if shop_status(shop_id)=="closed":
+            raise ValueError("该店铺已被平台清退，无法发起新的纠纷")
+        did = 0
+        for attempt in range(3):
+            try:
+                did = common.insert(
+                    """INSERT INTO t_dispute (dispute_no, session_id, order_no, shop_id, buyer_id,
+                           buyer_name, dtype, title, claim, claim_type, claim_amount, evidence,
+                           status, stage, liability, ai_confidence, ai_remedy, ai_amount,
+                           ai_penalty, ai_points, ai_reasoning, ai_basis, priority, sla_due,
+                           created_at, updated_at)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (next_no(), session_id, (order_no or "")[:40], shop_id, buyer["id"],
+                     (buyer.get("display_name") or "买家")[:60], dtype, title[:200],
+                     (claim or "")[:2000], claim_type, claim_amount,
+                     json.dumps(evidence or [], ensure_ascii=False),
+                     status, "ai" if status == "resolved" else "human", a["liability"],
+                     a["confidence"], a["remedy"], a["amount"], "points" if a["points"] else "",
+                     a["points"], "",
+                     _basis_text(a)[:250], priority,
+                     _plus(hours=SLA_HOURS) if status == "pending_human" else None, ts, ts))
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
 
-    d = get(did)
-    add_msg(did, "buyer", f"【投诉】{title}\n\n{claim or ''}\n\n诉求金额：{claim_amount:.2f} 元",
-            "text")
-    for e in evidence or []:
-        add_msg(did, "buyer", f"凭证：{e.get('k')} — {e.get('v') or '（已上传）'}", "evidence")
+        d = get(did)
+        add_msg(did, "buyer", f"【投诉】{title}\n\n{claim or ''}\n\n诉求金额：{claim_amount:.2f} 元",
+                "text")
+        for e in evidence or []:
+            add_msg(did, "buyer", f"凭证：{e.get('k')} — {e.get('v') or '（已上传）'}", "evidence")
 
-    # AI 说理（模板兜底，模型润色）+ 落库
-    text, meta = polish(d, a)
-    common.execute("UPDATE t_dispute SET ai_reasoning=%s, ai_basis=%s WHERE id=%s",
-                   (text, _basis_text(a)[:250], did))
-    add_msg(did, "ai", text, "reasoning", json.dumps(
-        {"confidence": a["confidence"], "gate": a["gate"],
-         "missing": a["missing"], "generator": meta.get("generator")}, ensure_ascii=False))
+        # AI 说理（模板兜底，模型润色）+ 落库
+        text = text.replace("【新单编号】", d["dispute_no"])
+        common.execute("UPDATE t_dispute SET ai_reasoning=%s, ai_basis=%s WHERE id=%s",
+                       (text, _basis_text(a)[:250], did))
+        add_msg(did, "ai", text, "reasoning", json.dumps(
+            {"confidence": a["confidence"], "gate": a["gate"],
+             "missing": a["missing"], "generator": meta.get("generator")}, ensure_ascii=False))
 
-    # 累计店铺纠纷数
-    common.execute("UPDATE t_shop_credit SET dispute_count=dispute_count+1, updated_at=%s "
-                   "WHERE shop_id=%s", (ts, shop_id))
+        # 累计店铺纠纷数
+        common.execute("UPDATE t_shop_credit SET dispute_count=dispute_count+1, updated_at=%s "
+                       "WHERE shop_id=%s", (ts, shop_id))
 
-    out = {"id": did, "dispute_no": d["dispute_no"], "status": status,
-           "liability": a["liability"], "confidence": a["confidence"],
-           "remedy": a["remedy"], "amount": a["amount"], "points": a["points"],
-           "basis": _basis_text(a), "reasoning": text, "gate": a["gate"],
-           "missing": a["missing"], "generator": meta.get("generator")}
+        out = {"id": did, "dispute_no": d["dispute_no"], "status": status,
+               "liability": a["liability"], "confidence": a["confidence"],
+               "remedy": a["remedy"], "amount": a["amount"], "points": a["points"],
+               "basis": _basis_text(a), "reasoning": text, "gate": a["gate"],
+               "missing": a["missing"], "generator": meta.get("generator")}
 
-    if status == "resolved":
-        out["penalty"] = _settle(d, a, auto=True, operator=None, note=text)
-    else:
-        add_msg(did, "system",
-                f"置信度 {a['confidence']:.2f} 未达自动裁决线（{AUTO_CONF:.2f}），"
-                f"已转平台仲裁员处理，{SLA_HOURS} 小时内响应", "system")
-    return out
+        if status == "resolved":
+            out["penalty"] = _settle(d, a, auto=True, operator=None, note=text)
+        else:
+            add_msg(did, "system",
+                    f"置信度 {a['confidence']:.2f} 未达自动裁决线（{AUTO_CONF:.2f}），"
+                    f"已转平台仲裁员处理，{SLA_HOURS} 小时内响应", "system")
+        from api.schema import audit_tx
+        audit_tx(t,buyer["id"],"gov_create",str(did),detail=status)
+        return out
 
 
 def _settle(d: dict, a: dict, auto: bool, operator: int | None,
@@ -1367,6 +1496,7 @@ def _settle(d: dict, a: dict, auto: bool, operator: int | None,
     return pen
 
 
+@_serialized('t_dispute', 'dispute_id')
 def claim(dispute_id: int, user: dict) -> dict:
     d = get(dispute_id)
     if not d:
@@ -1380,6 +1510,7 @@ def claim(dispute_id: int, user: dict) -> dict:
     return {"ok": True}
 
 
+@_serialized('t_dispute', 'dispute_id')
 def verdict(dispute_id: int, user: dict, liability: str, remedy: str,
             amount: float, points: float, clause: str, note: str,
             ptype: str = "", days: int | None = None) -> dict:
@@ -1389,6 +1520,8 @@ def verdict(dispute_id: int, user: dict, liability: str, remedy: str,
         raise ValueError("纠纷不存在")
     if d["status"] not in ("pending_human", "arbitrating"):
         raise ValueError("该纠纷已结案，如需变更请走申诉流程")
+    if d["status"]=="arbitrating" and d.get("verdict_by") not in (None,user["id"]):
+        raise ValueError("该纠纷已由其他仲裁员受理")
     if not (note or "").strip():
         raise ValueError("请填写裁决理由，申诉复核时需要据此说明")
 
@@ -1402,7 +1535,10 @@ def verdict(dispute_id: int, user: dict, liability: str, remedy: str,
               "reasoning": note})
     a["doc"] = a.get("doc") or DTYPES.get(d["dtype"], {}).get("doc", "")
     if a["clause"]:
-        a["doc"] = verify_clause(a["clause"]) or a["doc"]
+        verified=verify_clause(a["clause"])
+        if not verified:
+            raise ValueError("请核对现行条款编号")
+        a["doc"] = verified
 
     add_msg(dispute_id, "arbiter", note, "verdict")
     pen = _settle(d, a, auto=False, operator=user["id"], note=note)
@@ -1419,10 +1555,12 @@ def verify_clause(clause_no: str) -> str:
     人比模型可靠，但不是不出错，而处罚书上写错条款是硬伤。"""
     rows = common.fetch_all(
         "SELECT d.doc_name FROM t_clause c JOIN t_rule_doc d ON d.id=c.doc_id "
+        "JOIN t_clause_version v ON v.clause_id=c.id AND v.status='active' "
         "WHERE c.clause_no=%s LIMIT 1", (clause_no.strip(),))
     return rows[0]["doc_name"] if rows else ""
 
 
+@_serialized('t_dispute', 'dispute_id')
 def reply(dispute_id: int, user: dict, text: str, as_role: str) -> dict:
     """双方补充陈述。商家在上面答辩，买家在上面补材料。
 
@@ -1468,6 +1606,7 @@ def reply(dispute_id: int, user: dict, text: str, as_role: str) -> dict:
     return out
 
 
+@_serialized('t_dispute', 'dispute_id')
 def close(dispute_id: int, user: dict, reason: str = "买家撤回投诉") -> dict:
     d = get(dispute_id)
     if not d:
@@ -1483,6 +1622,7 @@ def close(dispute_id: int, user: dict, reason: str = "买家撤回投诉") -> di
 
 # ---------------------------------------------------------------- 申诉
 
+@_serialized(None, 'target_id')
 def appeal_create(target_type: str, target_id: int, user: dict, reason: str,
                   evidence: list[dict]) -> dict:
     """申诉入口。程序性审查（超期/重复/空理由）当场拒绝，
@@ -1492,7 +1632,11 @@ def appeal_create(target_type: str, target_id: int, user: dict, reason: str,
     if not (reason or "").strip() or len(reason.strip()) < 10:
         raise ValueError("请至少用 10 个字说明申诉理由，否则无法受理")
 
+    if user["role"] not in ("merchant","buyer"):
+        raise ValueError("仅业务当事人可以发起申诉")
     if target_type == "penalty":
+        if user["role"] != "merchant" or not user.get("shop_id"):
+            raise ValueError("仅商家可申诉本店处罚")
         rows = common.fetch_all("SELECT * FROM t_penalty WHERE id=%s", (target_id,))
         if not rows:
             raise ValueError("处罚单不存在")
@@ -1509,6 +1653,8 @@ def appeal_create(target_type: str, target_id: int, user: dict, reason: str,
             raise ValueError("纠纷不存在")
         if d["status"] != "resolved":
             raise ValueError("只有已裁决的纠纷可以申诉")
+        if user["role"] == "buyer" and d.get("buyer_id") != user["id"]:
+            raise ValueError("只能申诉与自己相关的纠纷")
         shop_id, did = int(d["shop_id"]), target_id
         if user["role"] == "merchant" and user.get("shop_id") != shop_id:
             if d.get("buyer_id") != user["id"]:
@@ -1601,6 +1747,7 @@ def screen(appeal_id: int) -> dict:
     return {"ai_view": view, "ai_suggest": suggest, "ai_confidence": conf}
 
 
+@_serialized('t_appeal', 'appeal_id')
 def appeal_decide(appeal_id: int, user: dict, accept: bool, result: str) -> dict:
     rows = common.fetch_all("SELECT * FROM t_appeal WHERE id=%s", (appeal_id,))
     if not rows:
@@ -1647,6 +1794,7 @@ def appeal_decide(appeal_id: int, user: dict, accept: bool, result: str) -> dict
     return out
 
 
+@_serialized('t_appeal', 'appeal_id')
 def appeal_supplement(appeal_id: int, user: dict, evidence: list[dict],
                       note: str) -> dict:
     """补充材料：申诉人可在「待审 / 人工复核中」阶段追加证据，追加后重新做 AI 初审。
@@ -1683,6 +1831,7 @@ def appeal_supplement(appeal_id: int, user: dict, evidence: list[dict],
             **out}
 
 
+@_serialized('t_appeal', 'appeal_id')
 def appeal_reopen(appeal_id: int, user: dict, evidence: list[dict],
                   note: str) -> dict:
     """二次复核入口：被驳回的申诉，补充新证据后申请复议一次。

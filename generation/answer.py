@@ -134,6 +134,21 @@ def compose(query: str, clauses: list[dict], risk_level: str, reason: str,
     }
 
 
+def _checked_answer(text):
+    if not isinstance(text,str):
+        return {}
+    import json
+    try:
+        obj=json.loads(text.strip().removeprefix("```json").removesuffix("```").strip())
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(obj,dict) or not isinstance(obj.get("conclusion"),str) or not obj["conclusion"].strip():
+        return {}
+    if not isinstance(obj.get("handoff"),bool) or not isinstance(obj.get("notice",""),str):
+        return {}
+    return obj
+
+
 def compose_llm(query: str, clauses: list[dict], risk_level: str, reason: str,
                 order: dict | None, scene: str | None, low_conf: bool = False,
                 max_retry: int = 1, history: list[dict] | None = None) -> dict:
@@ -170,7 +185,7 @@ def compose_llm(query: str, clauses: list[dict], risk_level: str, reason: str,
         out["llm"] = {**meta, "fallback": "call_failed", "error": call_meta.get("error", "")[:160]}
         return out
 
-    parsed = llm_mod.parse_output(text) or {}
+    parsed = _checked_answer(text)
     conclusion = str(parsed.get("conclusion") or "").strip()
     notice = str(parsed.get("notice") or "").strip()
     ok, fake = verify_citations(conclusion, clauses)
@@ -183,18 +198,19 @@ def compose_llm(query: str, clauses: list[dict], risk_level: str, reason: str,
         text2, _ = client.chat(messages + [{"role": "assistant", "content": text},
                                            {"role": "user", "content": fix}],
                                temperature=0.0)
-        parsed2 = llm_mod.parse_output(text2) if text2 else None
+        parsed2 = _checked_answer(text2)
         if parsed2 and str(parsed2.get("conclusion") or "").strip():
             c2 = str(parsed2["conclusion"]).strip()
             ok2, fake2 = verify_citations(c2, clauses)
             if ok2:
-                conclusion, notice = c2, str(parsed2.get("notice") or notice).strip()
+                parsed = parsed2
+                conclusion, notice = c2, str(parsed2.get("notice") or "").strip()
                 ok, fake = ok2, fake2
 
     if not ok or not conclusion:
         out = compose(query, clauses, risk_level, reason, order, scene, low_conf=low_conf)
         out["generator"] = "template"
-        out["llm"] = {**meta, "fallback": "citation_check_failed",
+        out["llm"] = {**meta, "fallback": "citation_check_failed" if parsed else "invalid_structure",
                       "fake_citations": fake, "ms": call_meta.get("ms")}
         return out
 

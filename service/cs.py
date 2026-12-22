@@ -719,9 +719,14 @@ def pending_faqs(limit: int = 200) -> list[dict]:
 
 
 def review_faq(fid: int, approve: bool, user: dict,
-               note: str = "") -> dict:
+               note: str = "", tx=None) -> dict:
     """审核一条待审知识。approve=True 转 enabled 并进检索；
-    approve=False 转 rejected（保留可追溯，不物理删除）。"""
+    approve=False 转 rejected（保留可追溯，不物理删除）。
+
+    tx 传入时 UPDATE 走调用方的事务（业务写入与成功审计同生共死）；
+    此时**不在这里 reload** —— 索引刷新必须等提交之后由调用方做，
+    否则会把未提交的数据先发进检索。
+    """
     row = common.fetch_all("SELECT id, status FROM t_faq WHERE id=%s", (fid,))
     if not row:
         raise ValueError("这条知识不存在")
@@ -729,12 +734,15 @@ def review_faq(fid: int, approve: bool, user: dict,
         raise ValueError("这条知识不是待审状态，不能重复审核")
     ts = schema.now()
     new_status = "enabled" if approve else "rejected"
-    common.execute(
-        "UPDATE t_faq SET status=%s, reviewed_by=%s, reviewed_at=%s, "
-        "review_note=%s, updated_at=%s WHERE id=%s",
-        (new_status, user["id"], ts, note[:250], ts, fid))
-    if approve:
-        faq.reload()
+    sql = ("UPDATE t_faq SET status=%s, reviewed_by=%s, reviewed_at=%s, "
+           "review_note=%s, updated_at=%s WHERE id=%s")
+    args = (new_status, user["id"], ts, note[:250], ts, fid)
+    if tx is not None:
+        tx.execute(sql, args)
+    else:
+        common.execute(sql, args)
+        if approve:
+            faq.reload()
     return {"ok": True, "faq_id": fid, "status": new_status,
             "version": faq.version()}
 

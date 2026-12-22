@@ -11,22 +11,30 @@
 |---|---|---|
 | 1 | 设置 `CORS_ORIGINS» 为真实域名 | 写死 `127.0.0.1:8000» 时前端拿不到响应，而报错出现在**浏览器侧**（CORS policy），服务端日志一片正常 |
 | 2 | 设置 `JWT_SECRET» | 不设会自动生成到容器内 `.jwt_secret»，**容器重建即失效**，所有登录态掉线 |
-| 3 | 设置 `API_KEY»（若对外暴露 `/api/ask»） | 那个接口是早期 Demo 用的，不校验 Key 时谁都能打 |
+| 3 | 确认 `APP_ENV=production` | 不配置时默认 production；`production` / `development` 下 `/demo`、`/legacy`、`/api/ask`、`/api/demo/*` **根本不注册**（请求 404），配了 `API_KEY` 也一样 |
 | 4 | 确认 `data/rules.db» 已随镜像进去 | 它是 SQLite 后端的全部数据（406 条条款 + 5000 单 + 23 张表），已在 `.gitignore» 白名单里 |
 
 环境变量全表见 `.env.example»；关键几个：
 
 ```
+APP_ENV=production|development|demo|test  运行环境；不配置默认 production
 DB_BACKEND=sqlite|mysql              默认 sqlite；要 MySQL 必须显式设置
 VECTOR_BACKEND=npz|milvus            默认按可用性选；无 pymilvus 自动降级 npz
 RERANK=on|off                        需本地 BGE 模型（约 2GB），容器内建议 off
 LLM_PROVIDER / LLM_API_KEY / LLM_MODEL   不配则走模板生成，服务不报错
 CORS_ORIGINS=https://your.domain     逗号分隔
 JWT_SECRET=<32+ 随机串>              JWT_TTL_HOURS 默认见 .env.example
-API_KEY=<随机串>                      /api/ask 的 X-API-Key，留空不校验
+API_KEY=<随机串>                      仅控制 demo/test 模式下旧版 /api/ask 的 X-API-Key
 PENALTY_SWEEP_SEC=600                罚单到期巡检间隔
 RATE_LIMIT=30                        单用户每分钟问答上限
 ```
+
+`APP_ENV` 的约束（生产必须为 `production`）：
+
+- **不配置时默认 `production`**。只允许 `production` / `development` / `demo` / `test`，其它值（如 `prod`、`staging`）服务**直接启动失败**。
+- **`production` 与 `development` 不注册** `/demo`、`/legacy`、`/api/ask`、`/api/demo/*`：请求返回 **404**（不是 401/403），也不会出现在 `/openapi.json`。
+- **`API_KEY` 只控制 `demo` / `test` 模式下旧版 `/api/ask`**；正式业务接口不依赖这个旧 Key。**production 无论是否配置 `API_KEY`，旧版路由都返回 404**。
+- 生产环境**禁止**使用 `demo` / `test`；它们只用于隔离的测试库与自动化测试。
 
 ---
 

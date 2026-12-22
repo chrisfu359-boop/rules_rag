@@ -138,11 +138,12 @@
         <!-- 店铺 -->
         <div class="card sec">
           <div class="card-head">
-            <div><h3>店铺信息</h3><div class="sec-desc">用于门店维度的合规提醒（当前版本仅作展示）</div></div>
+            <div><h3>店铺信息</h3><div class="sec-desc">仅已绑定店铺的商家可修改本店资料；店铺名称暂不支持修改（历史订单与纠纷按店铺名称关联）</div></div>
           </div>
           <div class="card-body">
+            <div class="small muted" id="shopNotice" style="display:none;margin-bottom:12px"></div>
             <div class="grid-2 form-row" style="max-width:640px">
-              <div class="field"><label>店铺名称</label><input class="input" id="sName"></div>
+              <div class="field"><label>店铺名称</label><input class="input" id="sName" readonly></div>
               <div class="field">
                 <label>所属平台</label>
                 <select class="select" id="sPlatform">
@@ -224,6 +225,24 @@ function fill() {
   $("#sPlatform").value = s.platform || "淘宝";
   $("#sCategory").value = s.category || "";
   $("#sPhone").value = s.contact_phone || "";
+
+  // 店铺资料只有「已绑定真实店铺的商家」能改（R-06）。
+  // 其余角色直接说明原因并禁用表单，不给一个点了必然 403 的按钮。
+  const canEditShop = u.role === "merchant" && !!s.id;
+  $("#sName").readOnly = true;
+  ["#sPlatform", "#sCategory", "#sPhone", "#btnShop"].forEach(sel => {
+    const el = $(sel);
+    if (el) el.disabled = !canEditShop;
+  });
+  const note = $("#shopNotice");
+  if (!canEditShop) {
+    note.textContent = u.role === "merchant"
+      ? "当前账号未绑定店铺，无法修改店铺资料；店铺由平台开通。"
+      : `只有商家可以修改店铺资料，当前角色为「${u.role_label}」，此处仅供查看。`;
+  } else {
+    note.textContent = "店铺名称暂不支持修改（历史订单与纠纷按店铺名称关联），其它资料可保存。";
+  }
+  note.style.display = "";
 
   const cur = localStorage.getItem("rr_theme") || "auto";
   $$("#themeOpts .theme-opt").forEach(el => el.classList.toggle("on", el.dataset.t === cur));

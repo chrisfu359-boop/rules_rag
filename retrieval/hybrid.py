@@ -15,6 +15,9 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
+import logging
 
 
 def rrf_fuse(rank_lists: list[list[int]], k: int = 60, weights: list[float] | None = None
@@ -56,20 +59,47 @@ class HybridRetriever:
         # 标定（300 条，向量+精排全开）：pool=4 召回 89.6%/引用 74.6%，
         # pool=6 召回 91.4%/引用 75.4%/拒答精确率 100%；pool=8 反而掉到 90.4%（池太大把 gold 挤出去）。
         self.rerank_pool = rerank_pool if rerank_pool is not None else int(os.getenv("RERANK_POOL", "6"))
-        self.last_debug: dict = {}
+        self._local = threading.local()
+        self._inference = threading.Lock()
+        self.vector_failures = 0
+        self.rank_failures = 0
         self._by_id = {d["id"]: d for d in getattr(bm25, "docs", [])}
 
-    def search(self, query: str, top_k: int = 5, scene: str | None = None,
+    @property
+    def last_debug(self):
+        return getattr(self._local, "debug", {})
+
+    @last_debug.setter
+    def last_debug(self, value):
+        self._local.debug = value
+
+    def search(self, *args, **kwargs):
+        # 限制单个 CPU 模型并发，避免多个请求覆盖同一份中间结果。
+        with self._inference:
+            return self._search(*args, **kwargs)
+
+    def _search(self, query: str, top_k: int = 5, scene: str | None = None,
                recall: int = 20) -> list[tuple[dict, float]]:
         bm_hits = self.bm25.search(query, top_k=recall, scene=scene)
         by_id = {d["id"]: d for d, _ in bm_hits}
 
         # 三件事都成立才走向量通道：矩阵已加载 + 编码器真的能跑（查询向量要现算）。
         # 只看 mat 会在「有 npz、没装 FlagEmbedding」的机器上每条查询都抛异常。
-        vec = ((getattr(self.vector, "mat", None) is not None or self.vector.load())
-               and getattr(self.vector, "encoder_ready", lambda: True)())
-        vec_hits = self.vector.search(query, top_k=recall, scene=scene) if vec else []
-
+        vec_hits = []
+        vec_error = False
+        try:
+            vec = (getattr(self.vector, "mat", None) is not None
+                   or getattr(self.vector, "col", None) is not None
+                   or self.vector.load())
+            if vec and self.vector.encoder_ready():
+                vec_hits = self.vector.search(query, top_k=recall, scene=scene)
+                self.vector.probed = bool(vec_hits)
+        except Exception as exc:
+            self.vector_failures += 1
+            self.vector.probed = False
+            vec_error = True
+            logging.warning("向量检索异常，使用关键词结果 (%s)", type(exc).__name__)
+        vec_hits = [(i,score) for i,score in vec_hits if i in self._by_id]
         # 向量命中的条款可能不在 BM25 候选集里，补一份完整字典
         if vec_hits:
             for cid, _ in vec_hits:
@@ -79,9 +109,10 @@ class HybridRetriever:
                         by_id[cid] = d
 
         lists = [[d["id"] for d, _ in bm_hits], [cid for cid, _ in vec_hits]]
-        fused = rrf_fuse([lst for lst in lists if lst], weights=self.w)
+        fused = rrf_fuse(lists, weights=self.w)
 
         self.last_debug = {
+            "vector_error": vec_error, "reranked": False, "rerank_ms": 0,
             "bm25_top": [(by_id[i]["doc_name"] + by_id[i]["clause_no"])
                          for i, _ in [(d["id"], s) for d, s in bm_hits[:3]] if i in by_id],
             "vec_top": [(i, round(s, 3)) for i, s in vec_hits[:3]],
@@ -106,8 +137,21 @@ class HybridRetriever:
             self.last_debug["rrf_top"] = [(d["doc_name"] + d["clause_no"], s) for d, s in out[:3]]
             # pool 显式传给精排：否则 rerank() 用自身默认 pool=4，hybrid 的 rerank_pool 只影响
             # 了 want 却管不到真正重排的条数（这是"调大 rerank_pool 召回不涨"的根因）。
-            return self.reranker.rerank(query, out, top_k=top_k, pool=self.rerank_pool)
-        return out
+            t = time.perf_counter()
+            try:
+                ranked = self.reranker.rerank(query, out, top_k=top_k, pool=self.rerank_pool)
+                ok = (self.reranker.enabled and self.reranker._model is not None
+                      and not self.reranker._failed)
+                self.reranker.probed = ok
+                self.last_debug.update(reranked=ok,
+                    rerank_ms=round((time.perf_counter()-t)*1000,1) if ok else 0)
+                return ranked
+            except Exception as exc:
+                self.rank_failures += 1
+                self.reranker.probed = False
+                self.last_debug["rerank_error"] = True
+                logging.warning("精排调用失败，保留融合排序 (%s)",type(exc).__name__)
+        return out[:top_k]
 
     def stats(self) -> dict:
         return {"bm25_vocab": self.bm25.bm25_stats().get("vocab", 0),

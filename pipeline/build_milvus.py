@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sys
+import os
 import time
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def build(recreate: bool = False) -> dict:
     from pymilvus import (Collection, CollectionSchema, DataType, FieldSchema,
                           connections, utility)
 
-    connections.connect(alias="default", host="127.0.0.1", port="19530", timeout=10)
+    connections.connect(alias="default", host=os.getenv("MILVUS_HOST","127.0.0.1"), port=os.getenv("MILVUS_PORT","19530"), timeout=10)
 
     if utility.has_collection(COLLECTION):
         if not recreate:
@@ -57,7 +58,6 @@ def build(recreate: bool = False) -> dict:
     # 元数据从库里取：clauses.json 是切分产物，没有 id / scene / risk_level，
     # 这三个字段是入库时打的标。向量 build 时用的就是 load_clauses() 的顺序，
     # 所以 npz 里的 id 可以直接和库里的主键对上。
-    import os
     os.environ.setdefault("DB_BACKEND", "mysql")
     import common
     clauses = {c["id"]: c for c in common.load_clauses()}

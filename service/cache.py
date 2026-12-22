@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import time
+import threading
+_rate_lock = threading.Lock()
 
 RC = None
 MEM: dict[str, tuple[dict, float]] = {}      # key -> (value, expire_at)
@@ -17,12 +19,15 @@ _RATE: dict[str, list[float]] = {}
 
 def init_redis():
     global RC
+    if os.getenv("REDIS_MODE") == "off":
+        RC = None
+        return None
     try:
         import redis
         r = redis.Redis(host=os.getenv("REDIS_HOST", "127.0.0.1"),
                         port=int(os.getenv("REDIS_PORT", "6379")),
                         password=os.getenv("REDIS_PASSWORD", "123456"),
-                        socket_connect_timeout=1)
+                        socket_connect_timeout=1, socket_timeout=1)
         r.ping()
         RC = r
     except Exception:
@@ -69,17 +74,20 @@ def rate_ok(key: str, limit: int) -> tuple[bool, int]:
             return n <= limit, n
         except Exception:
             pass
-    arr = [t for t in _RATE.get(key, []) if now - t < 60]
-    arr.append(now)
-    _RATE[key] = arr
-    return len(arr) <= limit, len(arr)
+    with _rate_lock:
+        arr = [t for t in _RATE.get(key, []) if now - t < 60]
+        if len(arr)>=limit:
+            return False,len(arr)+1
+        arr.append(now)
+        _RATE[key]=arr
+        return True,len(arr)
 
 
 # ---------------------------------------------------------------- 规则库版本
 
 RULE_VERSION_KEY = "rr:rule_version"
 RULE_VERSION_FILE = __import__("pathlib").Path(__file__).resolve().parent.parent \
-    / "data" / "rule_version.json"
+    / "data" / ("rule_version_mysql.json" if os.getenv("FM_MODE") == "full" else "rule_version.json")
 _DEFAULT_RULE_VERSION = "v5"
 
 
@@ -124,7 +132,6 @@ def bump_rule_version(reason: str = "") -> tuple[str, str]:
     if RC:
         try:
             RC.set(RULE_VERSION_KEY, new)
-            return old, new
         except Exception:
             pass
     try:
@@ -144,7 +151,6 @@ def set_rule_version(v: str) -> None:
     if RC:
         try:
             RC.set(RULE_VERSION_KEY, v)
-            return
         except Exception:
             pass
     try:
@@ -158,4 +164,9 @@ def set_rule_version(v: str) -> None:
 
 
 def stats() -> dict:
-    return {"ok": bool(RC), "mem_keys": len(MEM), "rule_version": rule_version()}
+    try:
+        ok = bool(RC and RC.ping())
+    except Exception:
+        ok = False
+    return {"ok": ok, "backend": "redis" if ok else "memory",
+            "mem_keys": len(MEM), "rule_version": rule_version()}

@@ -14,11 +14,11 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import common
 import service.gov as gov
-from api import schema, security as sec
+from api import authz, schema, security as sec
 
 router = APIRouter(prefix="/api/gov", tags=["gov"])
 
@@ -92,18 +92,49 @@ def shop_orders(shop_id: int, user: dict = Depends(sec.current_user)):
     带商品名是必须的：只给一串订单号和金额，当事人自己都认不出是哪一单，
     选错单号比不选更糟——平台会拿错误的订单去判时效。
 
-    归属校验：商家只能查自己店的订单；运营/管理员是平台侧、可查全平台；
-    买家需要它来发起纠纷（订单未绑买家，属已知限制，见 docs/17）。
+    角色收口（子批次 1A）：
+      · 买家：只看自己在该店铺的订单，字段最小化（不带运单号 / 收货时间 / 个人信息）
+      · 商家：只看自己店铺
+      · 运营：可查指定店铺
+      · 管理员：403（不参与业务订单）
+      · buyer_id 为空的历史订单不向任何买家开放
     """
-    if user["role"] == "merchant" and user.get("shop_id") != shop_id:
-        raise HTTPException(404, "店铺不存在")   # 越权返 404，不暴露店铺是否存在
+    role = user["role"]
+    # 显式四角色白名单：未知角色一律 403，绝不默认落入买家分支
+    if role not in ("buyer", "merchant", "ops", "admin"):
+        raise HTTPException(403, "该角色无权查询店铺订单")
+    if role == "admin":
+        raise HTTPException(403, "管理员不参与业务订单查询")
+
     shop = common.fetch_all("SELECT name FROM t_shop WHERE id=%s", (shop_id,))
     if not shop:
         raise HTTPException(404, "店铺不存在")
+    shop_name = shop[0]["name"]
+
+    if role == "buyer":
+        # 买家：只返回自己在该店铺名下的订单。buyer_id 为空的历史订单天然被排除。
+        rows = common.fetch_all(
+            "SELECT order_no, amount, status, item_title, paid_at FROM t_order "
+            "WHERE shop_name=%s AND buyer_id=%s ORDER BY paid_at DESC LIMIT 10",
+            (shop_name, user["id"]))
+        return {"items": [{
+            "order_no": r["order_no"],
+            "amount": float(r.get("amount") or 0),
+            "status": r.get("status") or "",
+            "item_title": r.get("item_title") or "",
+            "paid_at": str(r.get("paid_at") or ""),
+        } for r in rows]}
+
+    if role == "merchant":
+        if user.get("shop_id") != shop_id:
+            raise HTTPException(404, "店铺不存在")   # 越权返 404，不暴露店铺是否存在
+    # 走到这里只可能是 ops（merchant 已校验同店、buyer/admin 已 return/raise）
+
+    # 商家 / 运营：保留原有字段（正常业务依赖，不改动）
     rows = common.fetch_all(
         "SELECT order_no, amount, status, category, paid_at, received_at, "
         "item_title, sku, qty, tracking_no FROM t_order "
-        "WHERE shop_name=%s ORDER BY paid_at DESC LIMIT 10", (shop[0]["name"],))
+        "WHERE shop_name=%s ORDER BY paid_at DESC LIMIT 10", (shop_name,))
     return {"items": [{
         "order_no": r["order_no"], "amount": float(r.get("amount") or 0),
         "status": r.get("status") or "", "category": r.get("category") or "",
@@ -189,12 +220,25 @@ class NewDispute(BaseModel):
 
 @router.post("/disputes")
 def create_dispute(body: NewDispute, user: dict = Depends(sec.current_user)):
+    """发起纠纷（仅买家）。
+
+    三层校验：
+      1. API 层：必须是买家（否则 403）；
+      2. 服务层：店铺 / 订单 / 会话 / 买家 四者一致性（否则 404 / 400）；
+      3. 业务层：店铺状态、重复纠纷、自动裁决。
+
+    状态码：401 未登录 · 403 角色不允许 · 404 资源不存在或不属于你 · 400 业务/参数不合法
+    """
+    authz.require_buyer(user)          # merchant / ops / admin → 403
     ev = [{"k": e.k[:30], "v": (e.v or "")[:300]} for e in (body.evidence or [])]
     try:
         return gov.create(body.shop_id, body.dtype, body.title, body.claim or "",
                           float(body.claim_amount or 0), ev, user,
                           body.session_id, body.order_no or "",
                           body.claim_type or "refund")
+    except gov.DisputeLinkError as e:
+        # 资源不存在 / 不属于当前买家 / 关联不一致：统一 404，不暴露存在性
+        raise HTTPException(404, str(e))
     except ValueError as e:
         raise _bad(e)
 
@@ -238,9 +282,23 @@ def list_disputes(status: str = "", dtype: str = "", q: str = "",
                 "SELECT status, COUNT(*) AS n FROM t_dispute GROUP BY status")}}
 
 
+def _audit_admin_read(user: dict, action: str, target: str) -> None:
+    """管理员读取敏感业务详情必须留痕；留痕失败就不返回数据（R-10）。
+
+    只对 admin 生效：ops 本来就在监管业务链路上，逐条记录会把审计表刷成流水账；
+    「列表与聚合统计不必逐条记录」同理。这里守的是"管理员这个跨业务角色
+    看了别人的纠纷"这一类高风险读取。
+    """
+    if user.get("role") != "admin":
+        return
+    if not schema.audit_strict(user["id"], action, target, detail="role=admin"):
+        raise HTTPException(503, "审计写入失败，已拒绝返回敏感数据")
+
+
 @router.get("/disputes/{did}")
 def dispute_detail(did: int, user: dict = Depends(sec.current_user)):
-    _own(did, user)
+    _own(did, user)                      # 先确认有权访问（越权 404，不产生审计噪声）
+    _audit_admin_read(user, "read_dispute", f"dispute:{did}")   # 审计先于读数据
     d = gov.detail(did)
     d["dispute"]["claim_amount"] = float(d["dispute"].get("claim_amount") or 0)
     d["can_arbitrate"] = user["role"] in ARBITER
@@ -280,8 +338,8 @@ def claim(did: int, user: dict = Depends(sec.require(*ARBITER))):
 class VerdictIn(BaseModel):
     liability: str
     remedy: str
-    amount: float | None = 0
-    points: float | None = 0
+    amount: float | None = Field(0, ge=0, allow_inf_nan=False)
+    points: float | None = Field(0, ge=0, le=48, allow_inf_nan=False)
     clause: str | None = ""
     note: str
     ptype: str | None = ""
@@ -370,7 +428,7 @@ def penalties_expire(user: dict = Depends(sec.require(*PLATFORM))):
 
 
 @router.post("/penalties/{pid}/revoke")
-def revoke(pid: int, body: RevokeIn, user: dict = Depends(sec.require(*PLATFORM))):
+def revoke(pid: int, body: RevokeIn, user: dict = Depends(sec.require(*ARBITER))):
     try:
         r = gov.revoke_penalty(pid, user["id"], body.reason)
         schema.audit(user["id"], "penalty_revoke", str(pid), "", body.reason)
@@ -388,7 +446,7 @@ class PenaltyIn(BaseModel):
 
 
 @router.post("/penalties")
-def add_penalty(body: PenaltyIn, user: dict = Depends(sec.require(*PLATFORM))):
+def add_penalty(body: PenaltyIn, user: dict = Depends(sec.require(*ARBITER))):
     if body.ptype not in gov.PENALTY_LABEL or body.ptype == "record":
         raise HTTPException(400, "处罚类型非法")
     if not body.reason.strip():
@@ -471,7 +529,7 @@ class DecideIn(BaseModel):
 
 
 @router.post("/appeals/{aid}/decide")
-def decide(aid: int, body: DecideIn, user: dict = Depends(sec.require(*PLATFORM))):
+def decide(aid: int, body: DecideIn, user: dict = Depends(sec.require(*ARBITER))):
     try:
         r = gov.appeal_decide(aid, user, body.accept, body.result)
         schema.audit(user["id"], "appeal_decide", str(aid), "",

@@ -8,6 +8,10 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from pydantic import BaseModel, Field
+import json
+import time
+import math
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -117,7 +121,18 @@ def metrics(_: dict = _ADMIN):
         r = common.fetch_all(sql, args)
         return r[0] if r else {}
 
+    tail = common.fetch_all("SELECT latency_ms,cache_hit,generator FROM t_qa_log "
+                            "ORDER BY id DESC LIMIT 100")
+    times = sorted(t["latency_ms"] for t in tail if t.get("latency_ms") is not None)
+    report = ROOT / "reports" / "showcase_eval.json"
+    try:
+        sample = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        sample = None
     return {
+        "recent": {"n": len(tail), "cache": sum(bool(x["cache_hit"]) for x in tail),
+                   "p95": times[math.ceil(.95*len(times))-1] if times else None},
+        "sample": sample,
         "users": one("SELECT COUNT(*) AS total, "
                      "SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS active FROM t_user"),
         "users_by_role": common.fetch_all(
@@ -199,6 +214,25 @@ def put_config(body: ConfigIn, admin: dict = _ADMIN):
     # 传了掩码值（含 *）说明用户没改，跳过，避免把真 key 覆盖成星号
     changes = {k: v for k, v in changes.items() if "*" not in str(v)}
 
+    if not changes or any(any(ord(c)<32 for c in v) or len(v)>1024 for v in changes.values()):
+        raise HTTPException(400,"配置为空、过长或含非法换行")
+    from generation.llm import PROVIDERS
+    provider=changes.get("LLM_PROVIDER",os.getenv("LLM_PROVIDER","")).strip()
+    url=changes.get("LLM_BASE_URL",os.getenv("LLM_BASE_URL","")).rstrip("/")
+    allowed={t[0].rstrip("/") for t in PROVIDERS.values()}
+    allowed.update(x.strip().rstrip("/") for x in os.getenv("FM_ALLOWED_MODEL_URLS","").split(",") if x.strip())
+    if url and (url not in allowed or (provider in PROVIDERS and url!=PROVIDERS[provider][0].rstrip("/"))):
+        raise HTTPException(400,"请使用匹配的预设地址或运维已批准的模型地址")
+    if provider and provider not in PROVIDERS:
+        raise HTTPException(400,"未知模型服务")
+    if changes.get("LLM","auto") not in {"auto","off","on"}:
+        raise HTTPException(400,"无效模型开关")
+    try:
+        for k,lo,hi,parse in [("LLM_MAX_TOKENS",1,8192,int),("LLM_TIMEOUT",1,90,float),("LLM_TEMPERATURE",0,2,float)]:
+            if k in changes and not lo<=parse(changes[k])<=hi:
+                raise ValueError()
+    except ValueError:
+        raise HTTPException(400,"模型参数无效")
     lines = ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
     for k, v in changes.items():
         pat = re.compile(rf"^\s*{k}\s*=")
@@ -208,7 +242,13 @@ def put_config(body: ConfigIn, admin: dict = _ADMIN):
                 break
         else:
             lines.append(f"{k}={v}")
-    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w",encoding="utf8",dir=ROOT,delete=False,prefix=".env.") as f:
+        f.write("\n".join(lines)+"\n")
+    try:
+        os.replace(f.name,ENV_FILE)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
 
     for k, v in changes.items():
         os.environ[k] = str(v)
@@ -241,3 +281,25 @@ def test_config(_: dict = _ADMIN):
     text, meta = c.chat([{"role": "user", "content": "只回复两个字：收到"}], max_tokens=16)
     return {"ok": bool(text), "model": c.model, "ms": meta.get("ms"),
             "reply": (text or "")[:40], "error": meta.get("error", "")}
+
+class Probe(BaseModel):
+    query: str = Field(min_length=2, max_length=160)
+
+
+@router.post("/retrieval-probe")
+def retrieval_probe(body: Probe, admin: dict = _ADMIN):
+    query = body.query.strip()
+    if len(query)<2:
+        raise HTTPException(400,"请输入规则问题")
+    if not cache.rate_ok(f"probe:{admin['id']}", 20)[0]:
+        raise HTTPException(429,"请稍后再试")
+    start=time.perf_counter()
+    index=qa.RT.index
+    hits=index.search(query,top_k=5)
+    d=index.last_debug
+    schema.audit(admin["id"],"retrieval_probe","rule",f"hits={len(hits)}")
+    return {"elapsed_ms": round(1000*(time.perf_counter()-start)),
+            "channels":d["channels"],"reranked":d["reranked"],
+            "rerank_ms":d["rerank_ms"],"rrf":d.get("rrf_top",[]),
+            "hits":[{"label":row["doc_name"]+" · "+row["clause_no"],
+                     "content":row["content"][:140],"score":score} for row,score in hits]}

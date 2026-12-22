@@ -81,6 +81,22 @@
 
       <!-- 系统指标 -->
       <div class="pane" id="pane-metric">
+        <div class="card mb-16">
+          <div class="card-head"><h3>检索验证</h3><span class="muted small">只查现行规则 · 不调用外部模型</span></div>
+          <div class="card-body">
+            <form id="fmProbe" style="display:flex;gap:10px;flex-wrap:wrap">
+              <input class="input" id="fmQuery" style="flex:1;min-width:180px" maxlength="160" required minlength="2"
+                   aria-label="待验证的规则问题" value="消费者定作的商品是否适用七日无理由退货？">
+              <button class="btn btn-primary" type="submit">验证检索</button>
+              <button class="btn" type="button" id="fmRefresh">刷新指标</button>
+            </form>
+            <div id="fmSteps" aria-live="polite" style="margin-top:14px"></div>
+          </div>
+        </div>
+        <div class="card mb-16">
+          <div class="card-head"><h3>问答质量与运行成本</h3><span class="small muted">最近 100 条以内的问答记录 · 当前进程的模型用量</span></div>
+          <div class="card-body" id="fmObserv"></div>
+        </div>
         <div class="grid-2" style="align-items:start">
           <div class="card">
             <div class="card-head"><h3>条款风险分布</h3>
@@ -232,6 +248,28 @@
 <script src="/assets/api.js?v=20261031"></script>
 <script>
 let metrics = null;
+async function refreshFm(){
+  const m=await api("/api/admin/metrics");
+  renderSysMetric(m);
+}
+$("#fmRefresh").onclick=()=>refreshFm().catch(()=>{});
+$("#fmProbe").onsubmit=async e=>{
+  e.preventDefault();
+  const btn=e.target.querySelector("button[type=submit]"), box=$("#fmSteps");
+  btn.disabled=true;
+  box.textContent="正在查询规则与计算排序…";
+  try{
+    const r=await api("/api/admin/retrieval-probe",{method:"POST",body:{query:$("#fmQuery").value}});
+    box.innerHTML='<div class="hint">'+esc("BM25 召回 "+r.channels.bm25+" 条 · BGE-M3 召回 "+r.channels.vector+
+       " 条 → 加权 RRF → "+(r.reranked?"精排 "+r.rerank_ms+" ms":"沿用融合排序")+" · 总耗时 "+r.elapsed_ms+" ms")+'</div>'+
+       (r.rrf.length?'<p class="small muted">融合前三 · '+esc(r.rrf.map(x=>x[0]).join(" / "))+'</p>':'')+
+       r.hits.map((x,i)=>'<div style="padding:10px 0;border-bottom:1px solid var(--border)"><b>'+esc((i+1)+". "+x.label)+
+       '</b><span class="small muted">　排序得分 '+esc(x.score)+'</span><div class="small" style="margin-top:5px;line-height:1.75">'+esc(x.content)+'</div></div>').join("")+
+       '<p class="small muted">排序得分包含融合权重，不代表正确概率。</p>';
+    refreshFm().catch(()=>{});
+  }catch(err){box.textContent="本次检索未完成，请检查服务状态。";}
+  finally{btn.disabled=false;}
+};
 
 init();
 
@@ -286,14 +324,23 @@ function renderSysMetric(m) {
 
   const rt = m.runtime || {}, v = rt.vector || {}, rk = rt.rerank || {}, ll = rt.llm || {};
   const onoff = b => b ? `<span class="badge L1">启用</span>` : `<span class="badge neutral">关闭/降级</span>`;
+  const recent=m.recent||{}, sample=m.sample, errors=rt.errors||{};
+  $("#fmObserv").innerHTML = '<div class="grid-4">'+
+    stat("回答时延 P95", recent.p95==null?"—":recent.p95+" ms", "最近 "+recent.n+" 条，含缓存")+
+    stat("缓存命中",recent.cache+" / "+recent.n,"问答记录")+
+    stat("模型 Token",ll.total_tokens||0,"本次启动以来")+
+    stat("生成调用失败",ll.failures||0,"成功 "+(ll.calls||0)+" 次")+'</div>'+
+    '<div class="hint" style="margin-top:10px">'+
+    (sample ? esc("离线检索抽样 · "+sample.date+" · "+sample.version+" · Top3 命中 "+sample.top3+"/"+sample.n+" · Top5 命中 "+sample.top5+"/"+sample.n+"（草稿标注，供回归对比）") : "暂无检索评测记录，可运行 evaluate.bat")+
+    '</div>';
   $("#sysRuntime").innerHTML = `
     <div class="grid-4">
       <div class="stat"><div class="k">现行条款</div><div class="v">${rt.clauses || 0}</div><div class="s">active 版本</div></div>
-      <div class="stat"><div class="k">向量通道</div><div class="v" style="font-size:14px">${onoff(v.loaded)}</div><div class="s">${esc(v.backend || "—")}</div></div>
+      <div class="stat"><div class="k">向量通道</div><div class="v" style="font-size:14px">${onoff(v.ready)}</div><div class="s">${esc(v.backend || "—")}</div></div>
       <div class="stat"><div class="k">精排</div><div class="v" style="font-size:14px">${onoff(rk.enabled)}</div><div class="s">${esc(rk.model || "—")}</div></div>
-      <div class="stat"><div class="k">大模型</div><div class="v" style="font-size:14px">${onoff(ll.available)}</div><div class="s">${esc(ll.model || "模板生成")}</div></div>
+      <div class="stat"><div class="k">大模型</div><div class="v" style="font-size:14px">${ll.available ? (ll.calls ? "已调用" : "已配置") : "模板"}</div><div class="s">${esc(ll.model || "模板生成")}</div></div>
     </div>
-    <div class="hint" style="margin-top:12px">数据库 ${esc((m.db || {}).backend || "—")} · 规则版本 ${esc(rt.rule_version || "—")}</div>`;
+    <div class="hint" style="margin-top:12px">数据库 ${esc((m.db || {}).backend || "—")} · 缓存 ${esc(m.cache?.backend || "—")} · 规则版本 ${esc(rt.rule_version || "—")} · 本轮向量异常 ${errors.vector||0} 次 · 精排异常 ${errors.rerank||0} 次</div>`;
 }
 
 $$(".tab2").forEach(b => b.addEventListener("click", () => {

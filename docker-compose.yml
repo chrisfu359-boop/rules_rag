@@ -10,7 +10,7 @@ services:
     build: .
     container_name: rules_rag_app
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       DB_BACKEND: mysql
       VECTOR_BACKEND: milvus
@@ -27,7 +27,12 @@ services:
       # 上线必须改成真实域名：写死的白名单会让前端拿不到响应，
       # 而报错出现在浏览器侧（CORS policy），服务端日志一切正常。
       CORS_ORIGINS: "http://127.0.0.1:8000,http://localhost:8000"
-      # 留空表示 /api/ask 不校验 X-API-Key；对外暴露时请务必设置
+      # 运行环境：production 下 /demo、/legacy、/api/ask、/api/demo/* 根本不注册（404），
+      # 不进 OpenAPI。演示时才改成 demo；生产环境禁止使用 demo / test。
+      APP_ENV: production
+      # 仅控制 demo/test 模式下旧版 /api/ask 的 X-API-Key 校验。
+      # production 无论是否配置 API_KEY，旧版 /api/ask 都不会注册；
+      # 正式业务接口也不依赖这个旧 API Key。
       API_KEY: ""
     depends_on:
       mysql8:
@@ -46,7 +51,7 @@ services:
     image: mysql:8.0
     container_name: rules_rag_mysql
     ports:
-      - "3307:3306"                      # 宿主机 3307，容器内标准 3306
+      - "127.0.0.1:3307:3306"                      # 宿主机 3307，容器内标准 3306
     environment:
       MYSQL_ROOT_PASSWORD: "123456"
       MYSQL_DATABASE: rules_rag
@@ -68,7 +73,7 @@ services:
     image: redis:7
     container_name: rules_rag_redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     command: ["redis-server", "--requirepass", "123456"]
     volumes:
       - redis_data:/data
@@ -83,10 +88,11 @@ services:
   # 可选：注释掉这个 service，app 会自动降级 npz 本地向量。
   milvus:
     image: milvusdb/milvus:v2.4.4
+    command: ["milvus", "run", "standalone"]
     container_name: rules_rag_milvus
     ports:
-      - "19530:19530"
-      - "9091:9091"
+      - "127.0.0.1:19530:19530"
+      - "127.0.0.1:9091:9091"
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000

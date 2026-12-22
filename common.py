@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import threading
@@ -52,6 +53,8 @@ def backend() -> str:
                 c.close()
                 _BACKEND = "mysql"
             except Exception as e:
+                if os.getenv("FM_MODE") == "full":
+                    raise RuntimeError("MySQL 连接失败，已阻止跨库切换") from e
                 # MySQL 优先但允许掉线降级：Docker 停掉时服务不该跟着挂。
                 # 前提是两个后端数据一致（都由 build_store / build_sqlite 从
                 # 同一个 clauses.json 生成），否则"谁活着用谁"就会悄悄换数据源。
@@ -88,6 +91,8 @@ def conn():
 
 
 def fetch_all(sql: str, args: tuple = ()) -> list[dict]:
+    if (t := getattr(_local,"governance_tx",None)) is not None:
+        return t.fetch_all(sql,args)
     if backend() == "sqlite":
         c = _sqlite_conn()
         return [dict(r) for r in c.execute(sql.replace("%s", "?"), args).fetchall()]
@@ -102,6 +107,9 @@ def fetch_all(sql: str, args: tuple = ()) -> list[dict]:
 
 def execute(sql: str, args: tuple = ()) -> None:
     """写操作。SQLite 下自动提交。"""
+    if (t := getattr(_local,"governance_tx",None)) is not None:
+        t.execute(sql,args)
+        return
     if backend() == "sqlite":
         c = _sqlite_conn()
         c.execute(sql.replace("%s", "?"), args)
@@ -111,6 +119,31 @@ def execute(sql: str, args: tuple = ()) -> None:
     try:
         with c.cursor() as cur:
             cur.execute(sql, args)
+    finally:
+        c.close()
+
+
+def execute_rc(sql: str, args: tuple = ()) -> int:
+    """写操作并返回受影响行数。
+
+    规则发布用「条件更新」抢状态（`... WHERE status='ready'`），必须知道到底
+    改了几行：返回 0 说明别的进程/请求先抢到了，这次不能继续往下发布。
+    单进程内变量顶不住多实例并发。
+    """
+    if (t := getattr(_local,"governance_tx",None)) is not None:
+        return t.execute(sql,args)
+    if backend() == "sqlite":
+        c = _sqlite_conn()
+        cur = c.execute(sql.replace("%s", "?"), args)
+        c.commit()
+        return int(cur.rowcount or 0)
+    c = conn()
+    try:
+        with c.cursor() as cur:
+            cur.execute(sql, args)
+            n = int(cur.rowcount or 0)
+        c.commit()
+        return n
     finally:
         c.close()
 
@@ -140,6 +173,8 @@ def execute_many(sql: str, rows: list[tuple]) -> int:
 
 def insert(sql: str, args: tuple = ()) -> int:
     """写操作并返回自增主键。注册用户、建会话都要拿到新 id。"""
+    if (t := getattr(_local,"governance_tx",None)) is not None:
+        return t.insert(sql,args)
     if backend() == "sqlite":
         c = _sqlite_conn()
         cur = c.execute(sql.replace("%s", "?"), args)
@@ -150,6 +185,77 @@ def insert(sql: str, args: tuple = ()) -> int:
         with c.cursor() as cur:
             cur.execute(sql, args)
             return int(cur.lastrowid or 0)
+    finally:
+        c.close()
+
+
+# ---------------------------------------------------------------- 范围受控事务
+
+class Tx:
+    """一个事务内的语句句柄：所有读写都走同一个连接。
+
+    为什么需要它：安全和合规要求「业务写入成功」与「成功审计」要么都成、要么都不成。
+    `execute()` / `insert()` 各自提交（SQLite 每条一次 commit），
+    业务写完再调审计时，审计失败已经回滚不了业务 —— 那只是"事后补救"，不是事务。
+    """
+
+    def __init__(self, backend: str, c) -> None:
+        self.backend = backend
+        self.c = c
+
+    def execute(self, sql: str, args: tuple = ()) -> int:
+        if self.backend == "sqlite":
+            return self.c.execute(sql.replace("%s", "?"), args).rowcount
+        with self.c.cursor() as cur:
+            return cur.execute(sql, args)
+
+    def insert(self, sql: str, args: tuple = ()) -> int:
+        if self.backend == "sqlite":
+            return int(self.c.execute(sql.replace("%s", "?"), args).lastrowid or 0)
+        with self.c.cursor() as cur:
+            cur.execute(sql, args)
+            return int(cur.lastrowid or 0)
+
+    def fetch_all(self, sql: str, args: tuple = ()) -> list[dict]:
+        if self.backend == "sqlite":
+            return [dict(r) for r in self.c.execute(sql.replace("%s", "?"), args).fetchall()]
+        import pymysql
+        with self.c.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute(sql, args)
+            return cur.fetchall()
+
+
+@contextlib.contextmanager
+def tx():
+    """范围受控事务：正常退出提交，抛异常整笔回滚。
+
+    SQLite 走线程本地连接（Python sqlite3 默认在上一条 DML 处隐式 BEGIN），
+    所以这里不额外发 BEGIN；MySQL 独立开一条连接、显式 begin/commit。
+    注意：**索引/缓存刷新必须放在 with 之外**，否则会发布未提交的数据。
+    """
+    if backend() == "sqlite":
+        c = _sqlite_conn()
+        h = Tx("sqlite", c)
+        try:
+            yield h
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        return
+
+    c = conn()
+    h = Tx("mysql", c)
+    try:
+        c.begin()
+        yield h
+        c.commit()
+    except BaseException:
+        try:
+            c.rollback()
+        except Exception:
+            pass
+        raise
     finally:
         c.close()
 
@@ -185,3 +291,20 @@ def find_order(query: str) -> dict | None:
         return None
     rows = fetch_all("SELECT * FROM t_order WHERE status=%s LIMIT 1", (st,))
     return rows[0] if rows else None
+
+@contextlib.contextmanager
+def governance_tx(table, key):
+    """在一个同步线程内锁定业务行；关联处罚、消息和信用更新加入同一事务。"""
+    if table not in {"t_penalty","t_appeal","t_dispute","t_shop"}:
+        raise ValueError("未知业务表")
+    parent=getattr(_local,"governance_tx",None)
+    with (contextlib.nullcontext(parent) if parent else tx()) as t:
+        if not parent and t.backend=="sqlite":
+            t.execute("BEGIN IMMEDIATE")
+        if t.backend=="mysql":
+            t.fetch_all(f"SELECT id FROM {table} WHERE id=%s FOR UPDATE",(key,))
+        _local.governance_tx=t
+        try:
+            yield t
+        finally:
+            _local.governance_tx=parent

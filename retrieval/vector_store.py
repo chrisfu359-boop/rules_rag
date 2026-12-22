@@ -37,6 +37,7 @@ class VectorIndex:
         self.max_length = max_length
         self._model = None
         self._enc_failed = False
+        self.probed = False
         self.ids: np.ndarray | None = None
         self.mat: np.ndarray | None = None
         self.scenes: list[str] = []
@@ -48,6 +49,8 @@ class VectorIndex:
         if self._model is None:
             os.environ.setdefault("OMP_NUM_THREADS", "4")
             os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+            if not Path(self.model_path).is_dir():
+                raise FileNotFoundError("请配置 BGE_M3_PATH")
             from FlagEmbedding import BGEM3FlagModel
             self._model = BGEM3FlagModel(self.model_path, use_fp16=False, device="cpu")
         return self._model
@@ -138,6 +141,7 @@ class VectorIndex:
         return {"size": 0 if self.mat is None else int(self.mat.shape[0]),
                 "dim": 0 if self.mat is None else int(self.mat.shape[1]),
                 "loaded": self.mat is not None,
+                "ready": self.probed and not self._enc_failed and self.mat is not None,
                 "load_ms": self.load_time_ms,
                 "backend": "numpy-local(npz)"}
 
@@ -160,6 +164,7 @@ class MilvusStore:
         self.model_path = model_path
         self._model = None
         self._enc_failed = False
+        self.probed = False
         self.col = None
         self.load_time_ms = 0.0
         self.search_ms: list[float] = []
@@ -169,6 +174,8 @@ class MilvusStore:
         if self._model is None:
             os.environ.setdefault("OMP_NUM_THREADS", "4")
             os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+            if not Path(self.model_path).is_dir():
+                raise FileNotFoundError("请配置 BGE_M3_PATH")
             from FlagEmbedding import BGEM3FlagModel
             self._model = BGEM3FlagModel(self.model_path, use_fp16=False, device="cpu")
         return self._model
@@ -195,11 +202,11 @@ class MilvusStore:
         try:
             from pymilvus import Collection, connections, utility
             connections.connect(alias="default", host=self.host, port=self.port, timeout=3)
-            if not utility.has_collection(self.COLLECTION):
+            if not utility.has_collection(self.COLLECTION, timeout=4):
                 return False
             t0 = time.time()
             self.col = Collection(self.COLLECTION)
-            self.col.load()
+            self.col.load(timeout=15)
             self.load_time_ms = round((time.time() - t0) * 1000, 1)
             return True
         except Exception as e:
@@ -220,7 +227,7 @@ class MilvusStore:
         res = self.col.search(data=[q], anns_field="vector", param={"metric_type": "IP",
                                                                     "params": {"nprobe": 16}},
                               limit=max(top_k * 3, 20), expr=expr,
-                              output_fields=["doc_name", "clause_no", "scene"])
+                              output_fields=["doc_name", "clause_no", "scene"], timeout=5)
         hits = []
         boost = 0.04 if scene else 0.0
         for h in res[0]:
@@ -241,6 +248,7 @@ class MilvusStore:
         except Exception:
             n = 0
         return {"size": n, "dim": 1024, "loaded": self.col is not None,
+                "ready": self.probed and not self._enc_failed and n > 0,
                 "load_ms": self.load_time_ms,
                 "backend": "milvus(IVF_FLAT/IP)",
                 "search_ms_p50": round(sorted(self.search_ms)[len(self.search_ms) // 2], 1)
@@ -254,6 +262,8 @@ def get_vector_index(prefer: str = None):
         m = MilvusStore()
         if m.load():
             return m
+        if os.getenv("FM_MODE") == "full":
+            raise RuntimeError("Milvus 集合不可用，请检查容器，或改用本地版")
     return VectorIndex()
 
 

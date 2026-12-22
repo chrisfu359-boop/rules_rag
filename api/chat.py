@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import json
 import time
 
@@ -15,7 +16,7 @@ from pydantic import BaseModel
 import common
 import service.cache as cache
 import service.qa as qa
-from api import schema, security as sec
+from api import authz, schema, security as sec
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -145,6 +146,12 @@ def ask(body: AskIn, user: dict = Depends(sec.current_user)):
     if not ok:
         raise HTTPException(429, f"提问过于频繁，每分钟最多 {RATE_LIMIT} 次")
 
+    # 仅对明确给出单号、且归属已核实的买家订单附加信息。通用问答不猜订单。
+    order = None
+    number = re.search(r"(?<!\d)\d{12,20}(?!\d)", q)
+    if number and user.get("role") == "buyer":
+        order = authz.public_order(authz.load_buyer_order(number.group(), user))
+
     # 会话：没带 id 就新建一个，标题用第一句话
     if body.session_id:
         _own_session(body.session_id, user)
@@ -174,18 +181,20 @@ def ask(body: AskIn, user: dict = Depends(sec.current_user)):
 
     # FAQ 缓存：key 带规则库版本 + 生成模型，规则或模型变了就自动隔离
     ver = cache.rule_version()
-    model_tag = (qa.RT.llm.model or "template") if qa.RT.llm else "template"
-    ck = f"rr:{ver}:chat:{hashlib.md5(model_tag.encode()).hexdigest()[:8]}:" \
-         f"{hashlib.md5(q.encode()).hexdigest()}"
-    res = cache.get(ck)
+    client = qa.RT.llm
+    model_tag = f"{client.provider}:{client.model}:{client.temperature}:{client.max_tokens}" if client and client.available() else "template"
+    cacheable = not history and not number and body.session_id is None
+    ck = f"fm:{ver}:chat:{user['id']}:{hashlib.sha256((model_tag + '|' + q).encode()).hexdigest()}"
+    res = cache.get(ck) if cacheable else None
     cache_hit = res is not None
     if res is None:
-        res = qa.answer(q, history=history)
-        cache.set(ck, res, ttl=600)
+        res = qa.answer(q, history=history, order=order)
+        if cacheable and not res.get("handoff") and res["trace"].get("reranked") and not (res.get("llm") or {}).get("fallback"):
+            cache.set(ck, dict(res), ttl=600)
     else:
         # 缓存里存的是"上一次算这个答案花的时间"，直接返回等于告诉用户"这次也花了 4.8 秒"。
         # 命中缓存必须报本次真实耗时，否则缓存这个优化在界面上完全体现不出来。
-        res = {**res, "latency_ms": int((time.time() - t0) * 1000)}
+        res = {**res, "trace": {"cache_hit": True}, "llm": {}, "latency_ms": int((time.time() - t0) * 1000)}
 
     cites = [{"doc_name": c["doc_name"], "clause_no": c["clause_no"],
               "clause_path": c.get("clause_path"), "content": c["content"],

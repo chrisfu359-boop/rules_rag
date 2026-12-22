@@ -649,6 +649,8 @@ def ensure_ready() -> None:
     c = init_credit()
     if c:
         print(f"[schema] 店铺信用档案初始化：{c} 家")
+    init_rule_import()
+    _migrate_rule_identity()
 
 
 def init_credit() -> int:
@@ -880,6 +882,22 @@ def new_sid() -> str:
     return uuid.uuid4().hex
 
 
+def audit_tx(t, user_id: int | None, action: str, target: str = "", ip: str = "",
+             detail: str = "") -> None:
+    """在调用方的事务里写审计：与业务写入同生共死。
+
+    与 audit() / audit_strict() 的区别：
+      · audit()        写失败被吞，业务照常提交（登录这类不该被日志拖垮的场景）；
+      · audit_strict() 业务提交之后再写，失败只是"不返回数据"，回滚不了业务；
+      · audit_tx()     与业务同一条连接、同一个事务，写失败 → 整笔回滚。
+    **关键写操作必须用这个**，否则"业务成功但没有留痕"依旧无法避免。
+    """
+    t.execute(
+        "INSERT INTO t_audit_log (user_id, action, target, ip, detail, created_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s)",
+        (user_id, action, target, ip, detail[:480], now()))
+
+
 def audit(user_id: int | None, action: str, target: str = "", ip: str = "", detail: str = "") -> None:
     """审计日志失败不能影响主流程——登录成功但日志写不进去，不该因此登不上。"""
     try:
@@ -889,3 +907,252 @@ def audit(user_id: int | None, action: str, target: str = "", ip: str = "", deta
             (user_id, action, target, ip, detail[:480], now()))
     except Exception:
         pass
+
+
+def audit_strict(user_id: int | None, action: str, target: str = "", ip: str = "",
+                 detail: str = "") -> bool:
+    """强审计：返回是否写入成功，调用方**必须检查**。
+
+    用于「读了敏感业务数据却没留痕」不可接受的入口（管理员查看纠纷/会话详情）：
+    写不进去宁可让请求失败，也不能悄悄把数据返回。
+    与 audit() 的"日志失败不影响主流程"是两种取舍，不要混用。
+    """
+    try:
+        common.execute(
+            "INSERT INTO t_audit_log (user_id, action, target, ip, detail, created_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            (user_id, action, target, ip, detail[:480], now()))
+        return True
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- 规则导入 / 发布
+# 以前这两张表由 pipeline/change_pipeline.py 运行期补建，结果是：
+# 不先手工跑一次脚本，上传接口就没有表可写。现在纳入 schema 初始化。
+
+IMPORT_STATUSES = (
+    "uploaded", "parsed", "needs_review", "ready", "publishing",
+    "scheduled", "published", "noop", "failed", "rolled_back", "cancelled",
+)
+
+
+def init_rule_import() -> None:
+    """规则上传/发布两张表 + 索引（幂等）。
+
+    不吞掉所有 DDL 异常：`IF NOT EXISTS` 本身不会因"表已存在"报错，所以这里抛出的
+    任何异常都属于**真正失败** —— 打印后向上抛，宁可服务起不来，也不能留一个
+    "看起来建过表、实际写不进去"的半成品库。
+    """
+    mysql = common.backend() == "mysql"
+    pk = "INT AUTO_INCREMENT PRIMARY KEY" if mysql else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    long_text = "MEDIUMTEXT" if mysql else "TEXT"
+    engine = ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" if mysql else ")"
+
+    batch_ddl = f"""CREATE TABLE IF NOT EXISTS t_rule_import_batch (
+        id {pk},
+        batch_id VARCHAR(64) NOT NULL,
+        doc_name VARCHAR(160) NOT NULL DEFAULT '',
+        doc_type VARCHAR(20) NOT NULL DEFAULT 'platform',
+        platform VARCHAR(60) DEFAULT '',
+        source_url VARCHAR(500) NOT NULL DEFAULT '',
+        effective_from DATETIME NULL,
+        update_note VARCHAR(1000) DEFAULT '',
+        import_mode VARCHAR(10) NOT NULL DEFAULT 'replace',
+        target_doc_id INT NULL,
+        orig_filename VARCHAR(255) DEFAULT '',
+        stored_name VARCHAR(80) DEFAULT '',
+        file_ext VARCHAR(12) DEFAULT '',
+        file_hash VARCHAR(64) DEFAULT '',
+        file_size BIGINT DEFAULT 0,
+        status VARCHAR(20) NOT NULL DEFAULT 'uploaded',
+        needs_review INT NOT NULL DEFAULT 0,
+        n_add INT NOT NULL DEFAULT 0,
+        n_mod INT NOT NULL DEFAULT 0,
+        n_del INT NOT NULL DEFAULT 0,
+        n_same INT NOT NULL DEFAULT 0,
+        n_warn INT NOT NULL DEFAULT 0,
+        gate_ok INT NOT NULL DEFAULT 0,
+        gate_detail VARCHAR(500) DEFAULT '',
+        error VARCHAR(1000) DEFAULT '',
+        rollback_json {long_text},
+        rule_version_before VARCHAR(20) DEFAULT '',
+        rule_version_after VARCHAR(20) DEFAULT '',
+        scheduled_at DATETIME NULL,
+        published_at DATETIME NULL,
+        rolled_back_at DATETIME NULL,
+        created_by INT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        {engine}"""
+
+    clause_ddl = f"""CREATE TABLE IF NOT EXISTS t_rule_import_clause (
+        id {pk},
+        batch_id VARCHAR(64) NOT NULL,
+        clause_no VARCHAR(40) NOT NULL DEFAULT '',
+        clause_num INT NOT NULL DEFAULT 0,
+        order_index INT NOT NULL DEFAULT 0,
+        clause_path VARCHAR(300) DEFAULT '',
+        chapter VARCHAR(200) DEFAULT '',
+        section VARCHAR(200) DEFAULT '',
+        content {long_text} NOT NULL,
+        content_hash VARCHAR(64) NOT NULL DEFAULT '',
+        scene VARCHAR(30) DEFAULT '',
+        risk_level VARCHAR(10) DEFAULT '',
+        category VARCHAR(40) DEFAULT '',
+        diff_action VARCHAR(10) NOT NULL DEFAULT 'add',
+        target_clause_id INT NULL,
+        valid INT NOT NULL DEFAULT 1,
+        warn VARCHAR(400) DEFAULT '',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        {engine}"""
+
+    for ddl in (batch_ddl, clause_ddl):
+        common.execute(ddl)
+
+    if mysql:
+        _ensure_mysql_indexes()
+        return
+
+    indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_rib_status ON t_rule_import_batch (status)",
+        "CREATE INDEX IF NOT EXISTS idx_rib_doc ON t_rule_import_batch (doc_name)",
+        "CREATE INDEX IF NOT EXISTS idx_ric_batch ON t_rule_import_clause (batch_id)",
+        # 同一文档同时只允许一个进行中的发布任务：库层先兜一层
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_rib_one_active "
+        "ON t_rule_import_batch (target_doc_id, status) "
+        "WHERE status IN ('publishing','scheduled')",
+    ]
+    for sql in indexes:
+        try:
+            common.execute(sql)
+        except Exception as e:
+            if "already exists" in str(e).lower():
+                continue
+            raise
+
+
+def _ensure_mysql_indexes() -> None:
+    """MySQL 不支持 partial unique index，索引单独建；已存在则跳过。"""
+    for sql in (
+        "CREATE INDEX idx_rib_status ON t_rule_import_batch (status)",
+        "CREATE INDEX idx_rib_doc ON t_rule_import_batch (doc_name)",
+        "CREATE INDEX idx_ric_batch ON t_rule_import_clause (batch_id)",
+    ):
+        try:
+            common.execute(sql)
+        except Exception as e:
+            msg = str(e).lower()
+            if "duplicate" in msg or "already exists" in msg:
+                continue
+            raise
+
+
+# ---------------------------------------------------------------- 规则文档身份
+
+def rule_doc_key(doc_type: str, doc_name: str) -> str:
+    """规则文档的稳定身份（doc_key）。
+
+    迁移、上传、测试**都调用这一个函数**：只要有一处算法不同，同一份文档在库里
+    就会有两个身份，后续的并发控制与身份校验全部失效。
+
+    算法：Unicode NFKC 规范化 → 去首尾空白 + 合并连续空白 → casefold →
+    SHA-256(doc_type + 分隔符 + doc_name)。
+
+    platform **不参与**：它是可修正的业务字段，改平台不该改变文档身份。
+    本项目暂不支持文档更名与 doc_type 变更，这两类修改继续拒绝。
+    """
+    import hashlib
+    import re as _re
+    import unicodedata
+
+    def _norm(s: str) -> str:
+        s = unicodedata.normalize("NFKC", s or "")
+        return _re.sub(r"\s+", " ", s.strip()).casefold()
+
+    raw = _norm(doc_type) + "\x1f" + _norm(doc_name)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+_DOC_NEW_COLUMNS = (
+    ("doc_key", "VARCHAR(64)"),
+    ("revision", "INTEGER NOT NULL DEFAULT 1"),
+)
+_BATCH_NEW_COLUMNS = (
+    ("doc_key", "VARCHAR(64)"),
+    ("base_revision", "INTEGER NOT NULL DEFAULT 0"),
+    ("base_file_hash", "VARCHAR(64) DEFAULT ''"),
+    ("published_revision", "INT"),
+)
+
+
+def _add_column(table: str, col: str, ddl_type: str) -> bool:
+    """补列，返回是否真的加了。
+
+    必须区分「列已存在」与「真正失败」：`ALTER TABLE ADD COLUMN` 在列已存在时会
+    报错，那正是"已经迁移过"的正常信号；其它错误（权限、锁、磁盘）必须抛出去，
+    否则会留下"看起来升级过、实际缺列"的库。
+    """
+    try:
+        common.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl_type}")
+        return True
+    except Exception as e:
+        msg = str(e).lower()
+        if ("duplicate column" in msg or "already exists" in msg
+                or "duplicate field" in msg):
+            return False
+        print(f"[schema] 补列失败 {table}.{col}: {e}")
+        raise
+
+
+def _migrate_rule_identity() -> None:
+    """建立规则文档稳定身份 + revision，并为历史数据回填（幂等）。
+
+    不删表重建、不改条款正文、不改 t_clause_version 状态、不动全局规则版本号。
+    身份冲突时**不静默合并、不随便选一条**，而是带 ID 与名称报错并中止启动。
+    """
+    added = []
+    for col, typ in _DOC_NEW_COLUMNS:
+        if _add_column("t_rule_doc", col, typ):
+            added.append(f"t_rule_doc.{col}")
+    for col, typ in _BATCH_NEW_COLUMNS:
+        if _add_column("t_rule_import_batch", col, typ):
+            added.append(f"t_rule_import_batch.{col}")
+
+    rows = common.fetch_all(
+        "SELECT id, doc_name, doc_type, doc_key, revision FROM t_rule_doc ORDER BY id")
+    seen: dict[str, list[dict]] = {}
+    for r in rows:
+        key = rule_doc_key(r.get("doc_type") or "", r.get("doc_name") or "")
+        seen.setdefault(key, []).append(r)
+        sets, args = [], []
+        if (r.get("doc_key") or "") != key:
+            sets.append("doc_key=%s")
+            args.append(key)
+        if int(r.get("revision") or 0) < 1:
+            sets.append("revision=1")
+        if sets:
+            args.append(r["id"])
+            common.execute(f"UPDATE t_rule_doc SET {', '.join(sets)} WHERE id=%s", tuple(args))
+
+    conflicts = {k: v for k, v in seen.items() if len(v) > 1}
+    if conflicts:
+        detail = "；".join(
+            "、".join(f"id={x['id']}({x['doc_name']})" for x in group)
+            for group in conflicts.values())
+        raise RuntimeError(
+            "[schema] 规则文档身份冲突，无法建立唯一约束（未做任何合并，请人工处理）：" + detail)
+
+    if common.backend() == "mysql":
+        try:
+            common.execute("CREATE UNIQUE INDEX uq_rule_doc_key ON t_rule_doc (doc_key)")
+        except Exception as e:
+            msg = str(e).lower()
+            if "duplicate" not in msg and "already exists" not in msg:
+                raise
+    else:
+        common.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_rule_doc_key ON t_rule_doc (doc_key)")
+
+    if added:
+        print(f"[schema] 规则文档身份升级：新增列 {', '.join(added)}")

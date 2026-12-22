@@ -63,11 +63,11 @@
       <div class="card">
         <div class="card-head">
           <h3>条款检索</h3>
-          <span class="small muted" id="modeHint">按相关度排序，支持自然语言</span>
+          <span class="small muted" id="modeHint">按文档顺序浏览</span>
         </div>
         <div class="card-body" style="padding-bottom:12px">
           <div class="filters">
-            <input class="input" id="kw" placeholder="输入关键词或整句问题，回车检索">
+            <input class="input" id="kw" maxlength="100" placeholder="输入关键词，例如：退款">
             <select class="select" id="docSel"><option value="">全部文档</option></select>
             <select class="select" id="riskSel">
               <option value="">全部风险</option>
@@ -75,6 +75,7 @@
               <option value="L2">L2 中风险</option>
               <option value="L3">L3 高风险</option>
             </select>
+            <button class="btn" id="btnSearch">搜索</button>
             <button class="btn" id="btnReset">重置</button>
           </div>
         </div>
@@ -87,7 +88,7 @@
 
 <script src="/assets/api.js?v=20261031"></script>
 <script>
-let me = null, page = 1, size = 15, total = 0, keyword = "", mode = "browse";
+let me = null, page = 1, size = 15, total = 0;
 
 init();
 
@@ -122,28 +123,23 @@ async function load() {
   const docId = $("#docSel").value;
   const risk = $("#riskSel").value;
 
-  if (kw) {
-    mode = "search";
-    $("#modeHint").textContent = "检索结果按相关度排序";
-    const d = await api("/api/rules/search", { method: "POST", body: { query: kw, top_k: 20 }, quiet: true })
-      .catch(() => ({ items: [] }));
-    $("#pager").innerHTML = "";
-    renderItems(d.items || [], true);
-    return;
-  }
-
-  mode = "browse";
-  $("#modeHint").textContent = "按文档顺序浏览";
+  $("#modeHint").textContent = kw ? "按关键词匹配当前条款" : "按文档顺序浏览";
   let url = `/api/rules/clauses?page=${page}&size=${size}`;
+  if (kw) url += "&keyword=" + encodeURIComponent(kw);
   if (docId) url += `&doc_id=${docId}`;
   if (risk) url += `&risk=${risk}`;
-  const d = await api(url, { quiet: true }).catch(() => ({ items: [], total: 0 }));
-  total = d.total || 0;
-  renderItems(d.items || [], false);
-  renderPager();
+  try {
+    const d = await api(url, { quiet: true });
+    total = d.total || 0;
+    renderItems(d.items || []);
+    renderPager();
+  } catch (e) {
+    list.textContent = "规则库加载失败，请重试。";
+    $("#pager").innerHTML = "";
+  }
 }
 
-function renderItems(items, isSearch) {
+function renderItems(items) {
   const list = $("#list");
   if (!items.length) {
     list.innerHTML = `<div class="empty"><div class="big">▤</div><div>没有找到符合条件的条款</div>
@@ -160,11 +156,8 @@ function renderItems(items, isSearch) {
       </div>
       <div class="clause-body">${esc(c.content)}</div>
       <div class="clause-foot">
-        <span>生效 ${esc(c.effective_from || "—")}</span>
-        ${isSearch ? `<span style="display:flex;gap:6px;align-items:center">相关度
-          <span class="score-bar"><i style="width:${Math.min(100, Number(c.score || 0) * 100)}%"></i></span>
-          ${Number(c.score || 0).toFixed(3)}</span>` : ""}
-        ${c.source_url ? `<a href="${esc(c.source_url)}" target="_blank" rel="noopener">官方原文</a>` : ""}
+        <span>现行 · 生效 ${esc(c.effective_from || "日期未注明")}</span>
+        ${/^https?:\/\//i.test(c.source_url || "") ? `<a href="${esc(c.source_url)}" target="_blank" rel="noopener">官方原文</a>` : ""}
       </div>
     </div>`).join("");
 }
@@ -180,8 +173,9 @@ function renderPager() {
 }
 
 $("#kw").addEventListener("keydown", e => { if (e.key === "Enter") { page = 1; load(); } });
-$("#docSel").addEventListener("change", () => { page = 1; $("#kw").value = ""; load(); });
-$("#riskSel").addEventListener("change", () => { page = 1; $("#kw").value = ""; load(); });
+$("#btnSearch").addEventListener("click", () => { page = 1; load(); });
+$("#docSel").addEventListener("change", () => { page = 1; load(); });
+$("#riskSel").addEventListener("change", () => { page = 1; load(); });
 $("#btnReset").addEventListener("click", () => {
   $("#kw").value = ""; $("#docSel").value = ""; $("#riskSel").value = "";
   page = 1; load();
