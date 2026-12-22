@@ -716,6 +716,34 @@ function renderTrace(q, r) {
   const L = {};
   layers.forEach(x => L[x.layer] = x);
 
+  // 会话已转平台介入 / 店铺停业：在进入四级漏斗之前就被规则拦截，
+  // 既不查缓存也不检索。以前没单独处理这两种层，四级会全部显示"跳过"，
+  // 看起来像链路卡住了，还会误显示"机器人独立应答"。
+  const sp = L["escalated"] || L["shop_suspended"];
+  if (sp) {
+    const isEsc = !!L["escalated"];
+    const spTitle = isEsc ? "会话已转平台介入" : "店铺暂停营业";
+    const spDetail = isEsc
+      ? `已转入平台纠纷流程${sp.dispute_no ? "（" + sp.dispute_no + "）" : ""}，不再进入机器人漏斗`
+      : "店铺处于停业或清退状态，客服暂停接待，已记录诉求并提示走平台介入";
+    box.innerHTML = `
+      <div style="font-size:12.5px;color:var(--text-2);margin-bottom:8px">
+        提问：<b style="color:var(--text)">${esc(q)}</b></div>
+      <div class="step hit">
+        <div class="step-no">规</div>
+        <div class="step-main">
+          <div class="step-title">${esc(spTitle)} <span class="res hit">命中</span></div>
+          <div class="step-detail">${esc(spDetail)}</div>
+        </div>
+      </div>
+      <div class="legend2">
+        <span>总耗时 <b style="color:var(--text)">${r.latency_ms || 0} ms</b></span>
+        <span>结果 <b style="color:var(--text)">${isEsc ? "转平台介入" : "店铺停业提示"}</b></span>
+        ${r.intent ? `<span>意图 <b style="color:var(--text)">${esc(r.intent)}</b></span>` : ""}
+      </div>`;
+    return;
+  }
+
   // 带单核查不走四级漏斗：事实取订单库、条款取规则库原文，既不检索也不调模型。
   // 硬套四级会显示"四层全跳过"，看起来像什么都没做——比不显示更误导。
   const cb = L["case_brief"];
