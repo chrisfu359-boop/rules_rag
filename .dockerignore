@@ -40,3 +40,8 @@ reports/shots/
 .showcase.env
 
 .fm_state/
+
+*.db
+*.db-*
+.env.*
+reports/shots/

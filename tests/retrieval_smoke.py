@@ -42,4 +42,3 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
        assert j['history_rounds']==1 and not j['cache_hit']
        assert c.post('/api/chat/ask',json={'query':'查订单 99999999999999999'}).status_code==404
      print('PASS')
-    

@@ -5,7 +5,7 @@
 #
 # 另有一个 eval job：300 条分层评测集 + 回归 + 门禁（与上线前同一条命令）。
 #
-# 前置：data/rules.db 种子库已入库（由 pipeline/build_sqlite.py 确定性生成）。
+# 测试库按需生成，不提交运行数据。
 
 name: e2e
 
@@ -13,6 +13,11 @@ on:
   push:
     branches: [main, master]
   pull_request:
+
+env:
+  LLM: "off"
+  REDIS_MODE: "off"
+  PYTHONPATH: "."
 
 jobs:
   test:
@@ -40,10 +45,7 @@ jobs:
           # 向量/精排需要本地 BGE 模型（约 2GB），CI 不装，链路自动降级 BM25。
           pip install -r requirements.txt
 
-      - name: Verify seed DB
-        run: |
-          test -f data/rules.db || (echo "缺少 data/rules.db 种子库，先本地跑 python pipeline/build_sqlite.py" && exit 1)
-          ls -la data/rules.db
+      - run: python -m pipeline.init_sample
 
       - name: Run ${{ matrix.suite }}
         env:
@@ -74,6 +76,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - run: python -m pipeline.init_sample
       - name: Verify eval set integrity
         run: python eval/gen_eval_set.py --check
 

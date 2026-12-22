@@ -2075,7 +2075,7 @@ DEMO = [
 ]
 
 
-def _seed_order(shop_name: str, dtype: str, amount: float) -> str:
+def _seed_order(shop_name: str, dtype: str, amount: float, buyer_id: int | None = None) -> str:
     """给演示纠纷造一张真实订单。
 
     为什么演示也要造订单：判「有没有超时」只能看订单时间戳。没有订单的纠纷，
@@ -2154,12 +2154,12 @@ def _seed_order(shop_name: str, dtype: str, amount: float) -> str:
     common.insert(
         """INSERT INTO t_order (order_no, shop_name, category, amount, status,
                paid_at, shipped_at, received_at, aftersale_type, aftersale_applied_at,
-               item_title, sku, qty, unit_price, carrier, tracking_no, picked_at, remarks)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+               item_title, sku, qty, unit_price, carrier, tracking_no, picked_at, remarks, buyer_id)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (no, shop_name[:64], category, amt, status,
          paid, shipped or None, recv or None, aft_type or None, aft_at or None,
          item_title, sku, qty, round(amt / qty, 2) if qty else amt,
-         carrier, tracking if shipped else "", picked_at, remark))
+         carrier, tracking if shipped else "", picked_at, remark, buyer_id))
     return no
 
 
@@ -2451,7 +2451,7 @@ def seed_demo() -> int:
             continue
         try:
             # 先造订单再立案：纠纷从一开始就带着订单号，仲裁页才有事实底座。
-            ono = _seed_order(shops[si]["name"], dtype, amt)
+            ono = _seed_order(shops[si]["name"], dtype, amt, u["id"])
             # 再造一段客服会话：纠纷要看得出「买家最初是怎么说的」
             sid = _seed_cs_session(dict(u, display_name=u["display_name"] or uname),
                                    shops[si], dtype)

@@ -676,6 +676,7 @@ def _migrate() -> None:
     """给老库补列。CREATE TABLE IF NOT EXISTS 不会改已存在的表，
     新增字段必须显式 ALTER，否则跑起来就是 "no such column"。
     失败不报错：列已存在时数据库会抛错，这正是"已经迁移过"的正常信号。"""
+    _add_column("t_cs_message", "sender_role", "VARCHAR(32)")
     for sql in ("ALTER TABLE t_faq ADD COLUMN aliases VARCHAR(500) DEFAULT ''",
                 "ALTER TABLE t_faq ADD COLUMN aliases TEXT DEFAULT ''",
                 "ALTER TABLE t_faq ADD COLUMN aliases TEXT"):
