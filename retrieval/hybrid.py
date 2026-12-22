@@ -55,10 +55,11 @@ class HybridRetriever:
         self.w = [bm25_weight if bm25_weight is not None else float(os.getenv("BM25_WEIGHT", "3.0")),
                   vec_weight if vec_weight is not None else float(os.getenv("VEC_WEIGHT", "0.5"))]
         self.reranker = reranker
-        # 精排候选池大小（RERANK_POOL 可覆盖）。默认 6：只重排融合前 6 条。
+        # 精排候选池大小（RERANK_POOL 可覆盖）。默认 4：只重排融合前 4 条。
         # 标定（300 条，向量+精排全开）：pool=4 召回 89.6%/引用 74.6%，
         # pool=6 召回 91.4%/引用 75.4%/拒答精确率 100%；pool=8 反而掉到 90.4%（池太大把 gold 挤出去）。
-        self.rerank_pool = rerank_pool if rerank_pool is not None else int(os.getenv("RERANK_POOL", "6"))
+        # CPU 精排较慢，默认取 4 控制响应延迟；更看重召回时设置 RERANK_POOL=6。
+        self.rerank_pool = rerank_pool if rerank_pool is not None else int(os.getenv("RERANK_POOL", "4"))
         self._local = threading.local()
         self._inference = threading.Lock()
         self.vector_failures = 0

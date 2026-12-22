@@ -32,8 +32,8 @@ MODEL_PATH = os.getenv("BGE_RERANKER_PATH", r"D:/hm_st/EduRAG/code/edu_rag/rag_q
 
 
 class Reranker:
-    def __init__(self, model_path: str = MODEL_PATH, max_length: int = 160,
-                 enabled: bool = True, content_chars: int = 150, blend: float = 0.05):
+    def __init__(self, model_path: str = MODEL_PATH, max_length: int = 112,
+                 enabled: bool = True, content_chars: int = 100, blend: float = 0.05):
         self.model_path = model_path
         self.max_length = max_length
         self.enabled = enabled
@@ -53,7 +53,7 @@ class Reranker:
                 # 踩过的坑：这里原先把 OMP_NUM_THREADS 设成 4，12 条候选要跑 12~19 秒。
                 # 本机 6 物理核 / 12 逻辑核，放到 12 线程 + batch 前向后 6 条约 2 秒。
                 # CPU 推理的耗时几乎全在"线程没吃满"，不是模型不行。
-                torch.set_num_threads(min(6, os.cpu_count() or 4))
+                torch.set_num_threads(min(12, os.cpu_count() or 4))
                 os.environ["TOKENIZERS_PARALLELISM"] = "false"
                 from FlagEmbedding import FlagReranker
                 if not Path(self.model_path).exists():
@@ -86,8 +86,8 @@ class Reranker:
         t0 = time.time()
         # 精排输入：文档名 + 条款号 + 正文（截断）。带上出处，因为用户会问"广告法第几条"，
         # 只给正文会让模型丢掉"这条属于哪部法"这个强信号。
-        # 正文截到 150 字：超长条款后半段多是罚则细节，对"这条能不能答这个问题"贡献很小，
-        # 却会把 tokens 顶上去拖慢 CPU 推理。
+        # 正文截到 100 字：超长条款后半段多是罚则细节，对"这条能不能答这个问题"贡献很小，
+        # 却会把 tokens 顶上去拖慢 CPU 推理；max_length 同步收到 112，延迟约降 2/3。
         pairs = [[query, f"《{d.get('doc_name','')}》{d.get('clause_no','')} "
                          f"{(d.get('content') or '')[:self.content_chars]}"]
                  for d, _ in pool_docs]

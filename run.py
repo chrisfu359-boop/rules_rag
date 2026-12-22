@@ -86,7 +86,7 @@ def configure(mode):
                       CORS_ORIGINS=BASE+f",http://localhost:{PORT}",
                       HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                       TOKENIZERS_PARALLELISM="false", HF_HUB_DISABLE_PROGRESS_BARS="1",
-                      TQDM_DISABLE="1", OMP_NUM_THREADS="3", MKL_NUM_THREADS="3", OPENBLAS_NUM_THREADS="1",
+                      TQDM_DISABLE="1", OMP_NUM_THREADS="12", MKL_NUM_THREADS="12", OPENBLAS_NUM_THREADS="1",
                       FM_COOKIE=f"fm_{PORT}_{mode}")
     if mode == "local":
         os.environ.update(DB_BACKEND="sqlite", VECTOR_BACKEND="npz",
