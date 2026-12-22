@@ -24,38 +24,34 @@
 
 ## 系统架构
 
-```mermaid
-flowchart TB
-    B["浏览器前端<br/>web/ 原生 HTML / CSS / JS"] -->|HTTP + Cookie 会话| A["FastAPI 应用 app.py<br/>路由注册 · 页面托管 · 鉴权"]
-    A --> API["api/ 接口层<br/>auth · orders · chat · cs · gov · admin_rules · settings"]
-    API --> SVC["service/ 业务层<br/>qa 问答编排 · cs 客服漏斗 · gov 监管状态机 · faq · cache · rule_import · logistics"]
-    SVC --> NLP["nlp/ 查询理解<br/>意图 / 场景 / 风险等级（规则 + 可选 BERT）"]
-    SVC --> RET["retrieval/ 混合检索<br/>BM25 ∥ BGE-M3 向量 → RRF → 精排"]
-    SVC --> GEN["generation/ 答案生成<br/>大模型生成 + 引用校验 / 模板回退"]
-    SVC --> DATA["common.py 数据访问层<br/>MySQL ↔ SQLite 自动切换"]
-    DATA --> DB[("MySQL 8 / SQLite<br/>订单 · 会话 · 规则 · 纠纷 · 处罚")]
-    SVC --> CACHE[("Redis<br/>规则版本缓存 · 客服答案缓存")]
-    RET --> VEC[("Milvus<br/>条款向量索引")]
-    SVC --> INFRA["service/infrastructure.py<br/>本地 MySQL / Redis / Milvus 生命周期"]
+```text
+浏览器前端（web/，原生 HTML / CSS / JS）
+        │  HTTP + Cookie 会话
+        ▼
+FastAPI 应用（app.py：路由注册 · 页面托管 · 鉴权）
+        ├── api/          接口层（auth / orders / chat / cs / gov / admin_rules / settings）
+        ├── service/      业务层（qa / cs / gov / faq / cache / rule_import / logistics）
+        ├── nlp/          查询理解（意图 · 场景 · 风险等级，规则 + 可选 BERT）
+        ├── retrieval/    混合检索（BM25 ∥ BGE-M3 → RRF → bge-reranker-large）
+        ├── generation/   答案生成（LLM 生成 + 引用校验 / 模板回退）
+        └── common.py     数据访问层（MySQL ↔ SQLite 自动切换）
+                 │
+                 ├── MySQL 8 / SQLite：订单、会话、规则、纠纷、处罚
+                 ├── Redis：规则版本缓存、客服答案缓存
+                 └── Milvus：条款向量索引（406 条，1024 维）
 ```
 
 ### 规则问答链路
 
-```mermaid
-flowchart LR
-    Q["用户提问"] --> AUTH["身份与订单权限校验"]
-    AUTH --> ROUTE["nlp/router<br/>意图 · 场景 · 风险等级"]
-    ROUTE --> BM25["BM25 词法召回"]
-    ROUTE --> VEC["BGE-M3 向量召回"]
-    BM25 --> RRF["RRF 融合"]
-    VEC --> RRF
-    RRF --> RERANK["bge-reranker-large 精排"]
-    RERANK --> GEN["LLM 生成 / 模板组装"]
-    GEN --> CHECK{"引用校验"}
-    CHECK -->|通过| ANS["带条款引用的回答"]
-    CHECK -->|不通过| TPL["模板回答"]
-    ANS --> LOG["会话与 trace 落库"]
-    TPL --> LOG
+```text
+用户提问
+  → 身份与订单权限校验
+  → nlp/router 意图 · 场景 · 风险等级
+      ├─ BM25 词法召回 ─┐
+      └─ BGE-M3 向量召回 ─┴→ RRF 融合 → bge-reranker-large 精排
+  → LLM 生成 / 模板组装
+  → 引用校验：通过 → 带条款引用的回答；不通过 → 模板回答
+  → 会话与 trace 落库
 ```
 
 ### 客服与监管链路
